@@ -11,7 +11,7 @@ import { getVaultPath, getAdvanced } from './settings';
 import { initMainI18n } from './i18n';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts';
 import { startVaultWatch, stopVaultWatch } from './services/vault-watch';
-import { initAutoUpdater } from './updater';
+import { initAutoUpdater, installSavedUpdate, releaseUpdateInstall, reserveUpdateInstall } from './updater';
 import { flushWindowState } from './windows/window-state';
 import { shouldShowManager } from './startup';
 import { IPC } from '../shared/ipc-channels';
@@ -85,7 +85,7 @@ app.whenReady().then(() => {
     }
   });
 
-  registerIpcHandlers({ windowManager, goProcess });
+  registerIpcHandlers({ windowManager, goProcess, requestUpdateInstall: () => saveAndQuit(true) });
   // OS 深色模式变更广播：managerTheme='system' 时渲染层即时跟进（复用语言广播模式）；
   // main 只供事实，「system ? osDark : 偏好」的合成留在渲染层
   nativeTheme.on('updated', () => {
@@ -142,13 +142,29 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (event) => {
   if (!windowManager || windowManager.quitting) return;
   event.preventDefault();
-  if (quitPending) return;
-  quitPending = true;
-  windowManager.flushAllNotes().then(() => {
-    windowManager.quitting = true;
-    app.quit();
-  }).catch(() => windowManager.reportSaveFailure()).finally(() => { quitPending = false; });
+  void saveAndQuit(false);
 });
+
+async function saveAndQuit(installRequested: boolean): Promise<void> {
+  if (quitPending || windowManager.quitting || (installRequested && !reserveUpdateInstall())) return;
+  quitPending = true;
+  try {
+    await windowManager.flushAllNotes();
+    const installed = installSavedUpdate(installRequested);
+    if (installRequested && !installed) {
+      windowManager.noteCloseGuard.resumeAll();
+      return;
+    }
+    windowManager.quitting = true;
+    if (!installed) app.quit();
+  } catch {
+    windowManager.noteCloseGuard.resumeAll();
+    windowManager.reportSaveFailure();
+  } finally {
+    if (installRequested) releaseUpdateInstall();
+    quitPending = false;
+  }
+}
 
 app.on('will-quit', () => {
   unregisterShortcuts();

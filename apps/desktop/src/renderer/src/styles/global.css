@@ -2259,6 +2259,7 @@ input.sticky-note__title-input {
 }
 
 .main-view__settings {
+  position: relative;
   width: 26px;
   height: 26px;
   border: none;
@@ -2268,6 +2269,16 @@ input.sticky-note__title-input {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.main-view__update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e19217;
 }
 
 .main-view__settings:hover {

@@ -51,7 +51,8 @@ import type {
   SaveSyncConfigInput,
   SearchHit,
   SyncStatus,
-  UpdateState,
+  UpdateMode,
+  UpdateSnapshot,
 } from '@shared/types';
 import { GLOBAL_SHORTCUT_KEYS, GLOBAL_SHORTCUT_LABEL_KEYS } from '@shared/shortcuts';
 import { foldersApi, notesApi, settingsApi, trashApi } from '../api/notes';
@@ -120,11 +121,11 @@ function formatSize(bytes: number): string {
 type Stage = 'loading' | 'setup' | 'ready';
 
 /** 更新状态 → 设置页提示文案（dev 环境固定提示不可检查） */
-function updateHint(t: TFunction, state: UpdateState, isPackaged: boolean): string {
-  if (!isPackaged) return t('update.hintDev');
+function updateHint(t: TFunction, { state, mode, support }: UpdateSnapshot): string {
+  if (support !== 'available') return t(support === 'development' ? 'update.hintDev' : 'update.hintExternal');
   switch (state.status) {
     case 'idle':
-      return t('update.hintIdle');
+      return t(mode === 'manual' ? 'update.hintManual' : 'update.hintIdle');
     case 'checking':
       return t('update.hintChecking');
     case 'available':
@@ -132,7 +133,7 @@ function updateHint(t: TFunction, state: UpdateState, isPackaged: boolean): stri
     case 'downloading':
       return t('update.hintDownloading', { percent: state.percent });
     case 'downloaded':
-      return t('update.hintDownloaded', { version: state.version });
+      return t(mode === 'automatic' ? 'update.hintDownloaded' : 'update.hintReadyForInstall', { version: state.version });
     case 'latest':
       return t('update.hintLatest');
     case 'error':
@@ -156,7 +157,11 @@ export default function MainView() {
   const [isPackaged, setIsPackaged] = useState(false);
   const [version, setVersion] = useState('');
   /** 自动更新状态（主进程权威，这里只是镜像展示） */
-  const [updateState, setUpdateState] = useState<UpdateState>({ status: 'idle' });
+  const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
+  const [updateModePending, setUpdateModePending] = useState(false);
+  const [updateModeError, setUpdateModeError] = useState(false);
+  const updateState = update?.state;
+  const updateBadge = update?.mode === 'notify' && updateState?.status === 'available';
   const [autoStart, setAutoStart] = useState(false);
   const [autoStartHidden, setAutoStartHidden] = useState(false);
   /** 界面语言偏好（'system' = 跟随系统；初值取自 i18n 模块的启动解析结果） */
@@ -523,12 +528,26 @@ export default function MainView() {
 
   // 更新状态：挂载时拉一次快照（可能已有后台检查结果），之后跟随主进程广播
   useEffect(() => {
+    let receivedUpdate = false;
+    let mounted = true;
+    const unsubscribe = window.api.onUpdateState((next) => {
+      receivedUpdate = true;
+      setUpdate(next);
+    });
     window.api
       .getUpdateState()
-      .then(setUpdateState)
+      .then((snapshot) => { if (mounted && !receivedUpdate) setUpdate(snapshot); })
       .catch(() => {});
-    return window.api.onUpdateState(setUpdateState);
+    return () => { mounted = false; unsubscribe(); };
   }, []);
+
+  async function changeUpdateMode(mode: UpdateMode): Promise<void> {
+    setUpdateModePending(true);
+    setUpdateModeError(false);
+    try { await window.api.setUpdateMode(mode); }
+    catch { setUpdateModeError(true); }
+    finally { setUpdateModePending(false); }
+  }
 
   // 列表加载 + 窗口聚焦时刷新 + 笔记变更广播时刷新（便签编辑/删除/速记近实时同步）
   useEffect(() => {
@@ -1457,10 +1476,11 @@ export default function MainView() {
           </button>
           <button
             className="main-view__settings"
-            title={t('header.settings')}
+            title={updateBadge ? `${t('header.settings')} · ${t('update.notification')}` : t('header.settings')}
             onClick={() => setSettingsOpen((v) => !v)}
           >
             <GearSixIcon />
+            {updateBadge && <span className="main-view__update-dot" aria-hidden="true" />}
           </button>
         </div>
       </header>
@@ -1688,29 +1708,47 @@ export default function MainView() {
                   {version ? `v${version}` : '…'}
                 </span>
               </div>
-              <div className="settings-panel__actions">
-                {updateState.status === 'downloaded' ? (
-                  <button
-                    className="settings-panel__btn"
-                    onClick={() => void window.api.installUpdate()}
+              {update?.support === 'available' && updateState && (
+                <div className="settings-panel__row">
+                  <label className="settings-panel__label" htmlFor="update-mode">{t('update.mode')}</label>
+                  <select
+                    id="update-mode"
+                    className="settings-panel__select"
+                    value={update.mode}
+                    disabled={updateModePending}
+                    onChange={(event) => void changeUpdateMode(event.currentTarget.value as UpdateMode)}
                   >
-                    {t('settings.restartInstall', { version: updateState.version })}
-                  </button>
-                ) : (
+                    <option value="automatic">{t('update.automatic')}</option>
+                    <option value="notify">{t('update.notify')}</option>
+                    <option value="manual">{t('update.manual')}</option>
+                  </select>
+                </div>
+              )}
+              {updateModeError && <div className="settings-panel__error" role="alert">{t('update.modeSaveFailed')}</div>}
+              {update && <div className="settings-panel__actions">
+                {update.support === 'available' && updateState && (
                   <button
                     className="settings-panel__btn"
-                    disabled={
-                      !isPackaged ||
-                      updateState.status === 'checking' ||
-                      updateState.status === 'available' ||
-                      updateState.status === 'downloading'
-                    }
+                    disabled={updateState.status === 'checking' || updateState.status === 'downloading'}
                     onClick={() => void window.api.checkUpdate()}
                   >
                     <ArrowsClockwiseIcon /> {t('settings.checkUpdate')}
                   </button>
                 )}
-                {updateState.status === 'error' && (
+                {updateState?.status === 'available' && (
+                  <button
+                    className="settings-panel__btn"
+                    onClick={() => void window.api.downloadUpdate()}
+                  >
+                    {t('update.download')}
+                  </button>
+                )}
+                {updateState?.status === 'downloaded' && (
+                  <button className="settings-panel__btn" onClick={() => void window.api.installUpdate()}>
+                    {t('settings.restartInstall', { version: updateState.version })}
+                  </button>
+                )}
+                {(update.support !== 'available' || updateState?.status === 'error') && (
                   <button
                     className="settings-panel__btn"
                     onClick={() => void window.api.openDownloadPage()}
@@ -1718,8 +1756,8 @@ export default function MainView() {
                     {t('settings.goDownload')}
                   </button>
                 )}
-              </div>
-              <div className="settings-panel__hint">{updateHint(t, updateState, isPackaged)}</div>
+              </div>}
+              {update && <div className="settings-panel__hint" role="status">{updateHint(t, update)}</div>}
             </div>
 
             <div className="settings-panel__section">{t('settings.gitSync')}</div>

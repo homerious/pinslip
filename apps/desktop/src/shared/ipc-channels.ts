@@ -77,6 +77,8 @@ export const IPC = {
   GroupDissolve: 'group:dissolve',
   /** 手动检查更新（设置页按钮触发） */
   UpdateCheck: 'update:check',
+  UpdateSetMode: 'update:set-mode',
+  UpdateDownload: 'update:download',
   /** 退出并安装已下载的更新 */
   UpdateInstall: 'update:install',
   /** 拉取当前更新状态（设置页打开时同步快照） */

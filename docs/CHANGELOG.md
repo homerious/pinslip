@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-03
+
+### 新增
+
+- 「版本与更新」支持自动更新、仅通知和手动更新。切到仅通知或手动后，已下载的更新也由用户主动安装。安装前会保存已打开的便签。[#33](https://github.com/homerious/pinslip/issues/33)
+
 ### 修复
 
 - 修复 Linux Wayland 会话中 v1.2.0 使用原生后端导致窗口定位失效的问题。有 XWayland 时默认使用 X11，让管理器和便签能恢复位置、新便签能按设置跟随管理器。显式选择的后端继续生效。[#30](https://github.com/homerious/pinslip/issues/30) · [#31](https://github.com/homerious/pinslip/issues/31)

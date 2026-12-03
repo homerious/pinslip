@@ -1,112 +1,219 @@
 import { app, BrowserWindow } from 'electron';
-import electronUpdater from 'electron-updater';
+import electronUpdater, { type BaseUpdater } from 'electron-updater';
 import { IPC } from '../shared/ipc-channels';
+import type { UpdateSnapshot, UpdateState } from '../shared/types';
 import { tMain } from './i18n';
-import type { UpdateState } from '../shared/types';
+import { getUpdateMode, setUpdateMode } from './settings';
 
-// 自动更新（electron-updater + GitHub Releases 主源 + OSS 镜像兜底）：
-// 主进程是唯一状态权威，渲染层通过 UpdateState 广播被动展示。
-// 发布链路：electron-builder publish=github 构建时把 latest.yml/latest-mac.yml
-// 与 blockmap 一起传 Release（CI 同时同步到 OSS 镜像）；运行期 autoUpdater
-// 读 yml 比对版本、增量下载。
-// 回退策略：每次检查先回 GitHub 主源，失败且配置了镜像时切 generic 镜像重试一次，
-// 再失败才进入 error 态。启动静默检查失败不打扰（保持 idle），手动检查失败才提示。
-// 注意：仅打包环境生效——dev 下没有 yml 元信息且 app 路径不可写，直接短路。
-
-const { autoUpdater } = electronUpdater;
-
-/** GitHub 主源（与 electron-builder.yml 的 publish 配置一致，每次检查前重置） */
 const GITHUB_FEED = { provider: 'github' as const, owner: 'homerious', repo: 'pinslip' };
+const MIRROR_FEED = { provider: 'generic' as const, url: 'https://pinslip-1256167691.cos.ap-guangzhou.myqcloud.com/' };
+type Feed = typeof GITHUB_FEED | typeof MIRROR_FEED;
+type CheckResult = NonNullable<Awaited<ReturnType<BaseUpdater['checkForUpdates']>>>;
+interface Candidate { feed: Feed; result: CheckResult }
+interface CheckTask { background: boolean; discarded: boolean; done?: Promise<void> }
+interface DownloadTask { automatic: boolean; cancelled: boolean; result: CheckResult; done?: Promise<void> }
 
-/**
- * 腾讯云 COS 更新镜像（国内兜底，见 docs/ops-update-mirror.md）。
- * 固定地址（公开信息，不是密钥）；latest.yml 与安装包直接放桶根，
- * electron-updater generic 模式在该地址下找 latest.yml / latest-mac.yml。
- */
-const MIRROR_URL = 'https://pinslip-1256167691.cos.ap-guangzhou.myqcloud.com/';
-const MIRROR_FEED = MIRROR_URL ? { provider: 'generic' as const, url: MIRROR_URL } : null;
+let updater: BaseUpdater | undefined;
+let startupTimer: ReturnType<typeof setTimeout> | undefined;
+let checking: CheckTask | undefined;
+let downloading: DownloadTask | undefined;
+let candidate: Candidate | undefined;
+let downloadedVersion: string | undefined;
+let installReserved = false;
+let state: UpdateState = { status: 'idle' };
 
-let lastState: UpdateState = { status: 'idle' };
-let initialized = false;
-/** 本次检查是否已试过镜像（每次检查重置，最多回退一次） */
-let triedMirror = false;
-/** 启动静默检查期间不落地 error 态（网络不好不打扰；手动检查才提示） */
-let silentCheck = false;
+export function getUpdateState(): UpdateSnapshot {
+  const support = updater ? 'available' : app.isPackaged ? 'external' : 'development';
+  return { mode: getUpdateMode(), support, state };
+}
 
-/** 状态落账 + 广播到全部窗口（主窗口设置页、便签都不主动弹，只更新设置页 UI） */
-function setState(state: UpdateState): void {
-  lastState = state;
+function setState(next: UpdateState): void {
+  state = next;
+  const snapshot = getUpdateState();
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(IPC.UpdateState, state);
+    if (!win.isDestroyed()) win.webContents.send(IPC.UpdateState, snapshot);
   }
 }
 
-/** 触发一次检查。silent=true 用于启动静默检查：失败不落地错误态 */
-function doCheck(silent: boolean): void {
-  triedMirror = false;
-  silentCheck = silent;
-  // 每次检查先回主源：上次若切过镜像，这次重新给 GitHub 机会（镜像只是兜底）
-  autoUpdater.setFeedURL(GITHUB_FEED);
-  if (!silent) setState({ status: 'checking' });
-  autoUpdater.checkForUpdates().catch(() => {
-    /* 错误统一走 error 事件处理（含镜像回退） */
-  });
+function reportError(error: unknown): void {
+  const message = error instanceof Error && error.message ? error.message : tMain('update.genericError');
+  setState({ status: 'error', message });
 }
 
-/** 手动检查更新（设置页按钮）。dev 环境没有更新元信息，返回提示性错误态而非静默 */
-export function checkForUpdate(): void {
-  if (!app.isPackaged) {
-    setState({ status: 'error', message: tMain('update.devUnsupported') });
-    return;
+export function changeUpdateMode(mode: unknown): void {
+  if (!updater) return;
+  setUpdateMode(mode);
+  const current = getUpdateMode();
+  if (current === 'manual') {
+    clearTimeout(startupTimer);
+    startupTimer = undefined;
+    if (checking?.background) checking.discarded = true;
   }
-  doCheck(false);
+  if (current !== 'automatic' && downloading?.automatic) {
+    downloading.cancelled = true;
+    downloading.result.cancellationToken?.cancel();
+  }
+  setState(state);
 }
 
-/** 退出并安装。仅 downloaded 态有意义；autoInstallOnAppQuit 默认 true，直接退出 */
-export function quitAndInstall(): void {
-  if (!app.isPackaged) return;
-  autoUpdater.quitAndInstall();
+async function checkFeed(client: BaseUpdater, feed: Feed): Promise<Candidate> {
+  client.setFeedURL(feed);
+  const result = await client.checkForUpdates();
+  if (!result) throw new Error(tMain('update.hintExternal'));
+  return { feed, result };
 }
 
-export function getUpdateState(): UpdateState {
-  return lastState;
-}
-
-/** 装配：注册事件监听 + 启动后静默检查一次（延迟 15s，避开启动竞速与首屏加载） */
-export function initAutoUpdater(): void {
-  if (!app.isPackaged || initialized) return;
-  initialized = true;
-
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  // 中文错误信息兜底由渲染层展示 message；这里只透传
-  autoUpdater.on('update-available', (info) => {
-    setState({ status: 'available', version: info.version });
-  });
-  autoUpdater.on('update-not-available', (info) => {
-    setState({ status: 'latest', version: info.version });
-  });
-  autoUpdater.on('download-progress', (p) => {
-    setState({ status: 'downloading', percent: Math.round(p.percent) });
-  });
-  autoUpdater.on('update-downloaded', (info) => {
-    setState({ status: 'downloaded', version: info.version });
-  });
-  autoUpdater.on('error', (err) => {
-    // 镜像回退：主源失败且配置了镜像时切过去重试一次（对静默/手动检查一视同仁）
-    if (MIRROR_FEED && !triedMirror) {
-      triedMirror = true;
-      autoUpdater.setFeedURL(MIRROR_FEED);
-      autoUpdater.checkForUpdates().catch(() => {
-        /* 再失败会重新进入本事件，triedMirror 已置位，落到 error 态 */
-      });
-      return;
+async function runCheck(client: BaseUpdater, task: CheckTask): Promise<void> {
+  let autoDownload = false;
+  try {
+    let found: Candidate;
+    try {
+      found = await checkFeed(client, GITHUB_FEED);
+    } catch {
+      if (task.discarded) return;
+      found = await checkFeed(client, MIRROR_FEED);
     }
-    if (silentCheck) return; // 启动静默检查失败不打扰，用户可手动重试
-    setState({ status: 'error', message: err.message || tMain('update.genericError') });
-  });
+    if (task.discarded) return;
+    const version = found.result.updateInfo.version;
+    if (found.result.isUpdateAvailable) {
+      candidate = found;
+      if (downloadedVersion === version) {
+        setState({ status: 'downloaded', version });
+      } else {
+        setState({ status: 'available', version });
+        autoDownload = getUpdateMode() === 'automatic';
+      }
+    } else {
+      candidate = undefined;
+      setState({ status: 'latest', version });
+    }
+  } catch (error) {
+    if (!task.discarded && !task.background) reportError(error);
+  } finally {
+    checking = undefined;
+  }
+  if (autoDownload) await startDownload(true);
+}
 
-  setTimeout(() => {
-    doCheck(true);
-  }, 15_000);
+function startCheck(background: boolean): Promise<void> | undefined {
+  if (!updater || downloading || installReserved) return;
+  if (checking) {
+    if (background) return;
+    if (checking.discarded) return checking.done?.then(() => startCheck(false));
+    checking.background = false;
+    setState({ status: 'checking' });
+    return checking.done;
+  }
+  const task: CheckTask = { background, discarded: false };
+  checking = task;
+  if (!background) setState({ status: 'checking' });
+  task.done = runCheck(updater, task);
+  return task.done;
+}
+
+export async function checkForUpdate(): Promise<void> {
+  clearTimeout(startupTimer);
+  startupTimer = undefined;
+  await startCheck(false);
+}
+
+async function runDownload(client: BaseUpdater, target: Candidate, task: DownloadTask): Promise<void> {
+  const version = target.result.updateInfo.version;
+  try {
+    try {
+      await client.downloadUpdate(task.automatic ? task.result.cancellationToken : undefined);
+    } catch (error) {
+      if (task.cancelled || target.feed === MIRROR_FEED) throw error;
+      candidate = undefined;
+      const mirror = await checkFeed(client, MIRROR_FEED);
+      if (task.cancelled) return;
+      if (!mirror.result.isUpdateAvailable || mirror.result.updateInfo.version !== version) throw error;
+      candidate = mirror;
+      task.result = mirror.result;
+      await client.downloadUpdate(task.automatic ? task.result.cancellationToken : undefined);
+    }
+    // 取消与写入缓存可能同时完成。下载成功的包仍可由用户主动安装。
+    downloadedVersion = version;
+    setState({ status: 'downloaded', version });
+  } catch (error) {
+    if (!task.cancelled) reportError(error);
+  } finally {
+    downloading = undefined;
+    if (task.cancelled && downloadedVersion !== version) {
+      setState(candidate ? { status: 'available', version } : { status: 'idle' });
+    }
+  }
+}
+
+function startDownload(automatic: boolean): Promise<void> | undefined {
+  if (downloading) return downloading.done;
+  if (!updater || !candidate || checking || state.status !== 'available') return;
+  downloadedVersion = undefined;
+  const task: DownloadTask = { automatic, cancelled: false, result: candidate.result };
+  downloading = task;
+  setState({ status: 'downloading', percent: 0 });
+  task.done = runDownload(updater, candidate, task);
+  return task.done;
+}
+
+export async function downloadUpdate(): Promise<void> {
+  await startDownload(false);
+}
+
+function canInstallUpdate(): boolean {
+  return !!updater && !checking && !downloading && state.status === 'downloaded';
+}
+
+export function reserveUpdateInstall(): boolean {
+  if (!canInstallUpdate() || installReserved) return false;
+  installReserved = true;
+  return true;
+}
+
+export function releaseUpdateInstall(): void {
+  installReserved = false;
+}
+
+/** 只由应用退出流程调用。便签保存成功后同步决定是否启动安装。 */
+export function installSavedUpdate(explicit: boolean): boolean {
+  if (!updater || !canInstallUpdate() || (!explicit && getUpdateMode() !== 'automatic')) return false;
+  let installError: unknown;
+  const captureError = (error: Error) => { installError = error; };
+  updater.once('error', captureError);
+  try {
+    // 由库安排安装成功后的退出。遇到同步安装错误时，库会重置自身状态以便重试。
+    updater.quitAndInstall(!explicit, explicit);
+    if (!installError) return true;
+    reportError(installError);
+  } catch (error) {
+    reportError(error);
+  } finally {
+    updater.removeListener('error', captureError);
+  }
+  return false;
+}
+
+export function initAutoUpdater(): void {
+  if (!app.isPackaged || updater) return;
+  // 当前 macOS 发行版仅提供未签名的 DMG，原生应用内更新需要签名和 ZIP。
+  const client = electronUpdater.autoUpdater;
+  const supported = client instanceof electronUpdater.NsisUpdater || client instanceof electronUpdater.DebUpdater
+    || (client instanceof electronUpdater.AppImageUpdater && !!process.env.APPIMAGE);
+  if (!supported) return;
+  updater = client;
+  client.autoDownload = false;
+  client.autoInstallOnAppQuit = false;
+  // 检查与下载错误由调用中的 Promise 处理。保留监听以满足 EventEmitter 的错误契约。
+  client.on('error', () => {});
+  client.on('download-progress', progress => {
+    if (downloading && !downloading.cancelled) {
+      setState({ status: 'downloading', percent: Math.round(progress.percent) });
+    }
+  });
+  if (getUpdateMode() !== 'manual') {
+    startupTimer = setTimeout(() => {
+      startupTimer = undefined;
+      if (getUpdateMode() !== 'manual') void startCheck(true);
+    }, 15_000);
+  }
 }

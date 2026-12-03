@@ -82,11 +82,12 @@ async function main(){
   const ipc=load('main/ipc/index.ts',{electron,'../../shared/ipc-channels':{IPC},'../../shared/shortcuts':shared,'../settings':settings,
     '../autostart':{},'../i18n':{tMain:key=>key},'../tray':{refreshTrayMenu:()=>calls.push('tray:'+pref.quickCaptureShortcut)},
     '../../shared/languages':{},'../services/vault-watch':{startVaultWatch:()=>{}},
-    '../updater':{getUpdateState:()=>({status:'downloaded'}),quitAndInstall:()=>calls.push('install')},'../windows/export-window':{},
+    '../updater':{},'../windows/export-window':{},
     '../shortcuts':{rebindQuickCaptureShortcut:()=>{if(rebindFailure)throw Error('occupied');}}});
   ipc.registerIpcHandlers({windowManager:{async flushAllNotes(){calls.push('flush');if(flushFailure)throw Error('save');},
     closeAllNoteWindows:()=>calls.push('close'),reloadGroups:async()=>{},reportSaveFailure:()=>calls.push('error'),
-    noteCloseGuard:{resumeAll:()=>calls.push('resume')}},goProcess:{restart:async()=>{calls.push('restart');return 123;}}});
+    noteCloseGuard:{resumeAll:()=>calls.push('resume')}},goProcess:{restart:async()=>{calls.push('restart');return 123;}},
+    requestUpdateInstall:async()=>{calls.push('request-install');}});
   const set=handlers.get(IPC.SettingsSetAdvanced);
   set({}, {quickCaptureShortcut:'off'});assert.equal(calls.at(-1),'tray:off');
   set({}, {quickCaptureShortcut:'ctrl+alt+q'});assert.equal(calls.at(-1),'tray:ctrl+alt+q');
@@ -96,25 +97,38 @@ async function main(){
   calls.length=0;await handlers.get(IPC.SettingsChooseVault)({});assert.equal(calls.join(','),'flush,close,new-path,restart');
   calls.length=0;flushFailure=true;assert.equal(await handlers.get(IPC.SettingsChooseVault)({}),null);
   assert.equal(calls.join(','),'flush,error');flushFailure=false;
-  calls.length=0;await handlers.get(IPC.UpdateInstall)({});assert.equal(calls.join(','),'flush,install,resume');
-  calls.length=0;flushFailure=true;await handlers.get(IPC.UpdateInstall)({});assert.equal(calls.join(','),'flush,error,resume');
-  console.log('PASS IPC: tray uses new/off key only after successful save; vault/update wait for flush and abort on failure');
+  calls.length=0;await handlers.get(IPC.UpdateInstall)({});assert.equal(calls.join(','),'request-install');
+  console.log('PASS IPC: shortcut save, vault flush and update install delegation');
 
   // 真实 app 生命周期：重复退出合并，保存完成之前绝不停止 Go 服务。
-  const app=new EventEmitter();let start;let release;let reject;let stops=0;let flushes=0;let alerts=0;
+  const app=new EventEmitter();let start;let release;let reject;let requestInstall;let stops=0;let flushes=0;let alerts=0;let resumes=0;
+  let installSucceeds=false;const installAttempts=[];
   Object.assign(app,{requestSingleInstanceLock:()=>true,whenReady:()=>({then:fn=>{start=fn;}}),
     quit(){let prevented=false;app.emit('before-quit',{preventDefault(){prevented=true;}});if(!prevented)app.emit('will-quit');}});
   const lifeWindow={quitting:false,showMainWindow(){},restoreNoteWindows:async()=>{},flushManagerLayout(){},reportSaveFailure(){alerts++;},
+    noteCloseGuard:{resumeAll(){resumes++;}},
     flushAllNotes(){flushes++;return new Promise((yes,no)=>{release=yes;reject=no;});}};
   load('main/index.ts',{electron:{app,protocol:{handle(){}},nativeTheme:new EventEmitter(),powerMonitor:new EventEmitter(),screen:new EventEmitter()},
     '@electron-toolkit/utils':{electronApp:{setAppUserModelId(){}}},'./windows/window-manager':{WindowManager:class{constructor(){return lifeWindow;}}},
-    './services/go-process':{GoProcess:class{async ensureStarted(){}stop(){stops++;}}},'./ipc':{registerIpcHandlers(){}},'./tray':{createTray(){}},
+    './services/go-process':{GoProcess:class{async ensureStarted(){}stop(){stops++;}}},'./ipc':{registerIpcHandlers(deps){requestInstall=deps.requestUpdateInstall;}},'./tray':{createTray(){}},
     './autostart':{initAutoStart(){}},'./settings':{getVaultPath:()=>'/vault',getAdvanced:()=>({trayIcon:true})},'./i18n':{initMainI18n(){}},
     './shortcuts':{registerShortcuts(){},unregisterShortcuts(){}},'./services/vault-watch':{startVaultWatch(){},stopVaultWatch(){}},
-    './updater':{initAutoUpdater(){}},'./windows/window-state':{flushWindowState(){}},'./startup':{shouldShowManager:()=>true},'../shared/ipc-channels':{IPC}});
+    './updater':{initAutoUpdater(){},reserveUpdateInstall:()=>true,releaseUpdateInstall(){},
+      installSavedUpdate(explicit){installAttempts.push(explicit);if(installSucceeds)setImmediate(()=>app.quit());return installSucceeds;}},
+    './windows/window-state':{flushWindowState(){}},'./startup':{shouldShowManager:()=>true},'../shared/ipc-channels':{IPC}});
   await start();app.quit();app.quit();assert.equal(flushes,1);assert.equal(stops,0);
   reject(Error('disk'));await tick();assert.equal(stops,0);assert.equal(alerts,1);assert.equal(lifeWindow.quitting,false);
-  app.quit();release();await tick();assert.equal(stops,1);assert.equal(lifeWindow.quitting,true);
-  console.log('PASS app quit: requests coalesce, failure retains service/windows, retry saves before cleanup');
+  assert.deepEqual(installAttempts,[]);
+  const failedSave=requestInstall();reject(Error('disk'));await failedSave;
+  assert.equal(alerts,2);assert.deepEqual(installAttempts,[]);
+  const failedInstall=requestInstall();release();await failedInstall;
+  assert.deepEqual(installAttempts,[true]);assert.equal(resumes,3);assert.equal(stops,0);
+  app.quit();assert.deepEqual(installAttempts,[true]);release();await tick();
+  assert.deepEqual(installAttempts,[true,false]);assert.equal(stops,1);assert.equal(lifeWindow.quitting,true);
+  lifeWindow.quitting=false;installSucceeds=true;
+  const successfulInstall=requestInstall();assert.equal(stops,1);release();await successfulInstall;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(installAttempts,[true,false,true]);assert.equal(stops,2);
+  console.log('PASS app quit: requests coalesce, save/installer failures retain windows, installation follows the save handshake');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

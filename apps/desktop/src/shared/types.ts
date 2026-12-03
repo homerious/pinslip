@@ -211,6 +211,8 @@ export interface AdvancedSettings {
 /** 补齐缺省值后的高级设置选项（settings:get-advanced 的返回形态） */
 export type ResolvedAdvancedSettings = Required<AdvancedSettings>;
 
+export type UpdateMode = 'automatic' | 'notify' | 'manual';
+
 /** 自动更新状态机（主进程唯一权威，渲染层只展示）：
  *  idle → checking → available → downloading → downloaded；
  *  无更新 → latest；失败 → error（可再次检查回到 checking） */
@@ -222,6 +224,12 @@ export type UpdateState =
   | { status: 'downloaded'; version: string }
   | { status: 'latest'; version: string }
   | { status: 'error'; message: string };
+
+export interface UpdateSnapshot {
+  mode: UpdateMode;
+  support: 'available' | 'development' | 'external';
+  state: UpdateState;
+}
 
 /** 导出便签为图片的请求载荷（渲染→主进程 export:image）。
  *  html 为编辑器显示态 DOM 的 innerHTML（所见即所得：任务勾选态、图片协议 src） */
@@ -316,14 +324,16 @@ export interface ElectronAPI {
   groupRename(noteId: string, name: string): Promise<void>;
   /** 解散组（组手柄右键菜单）：全员退组、位置原地不动 */
   groupDissolve(noteId: string): Promise<void>;
-  /** 手动检查更新（dev 环境下会通过状态广播返回提示错误） */
+  /** 手动检查更新 */
   checkUpdate(): Promise<void>;
+  setUpdateMode(mode: UpdateMode): Promise<void>;
+  downloadUpdate(): Promise<void>;
   /** 退出并安装已下载的更新 */
   installUpdate(): Promise<void>;
   /** 拉取当前更新状态（设置页打开时同步快照） */
-  getUpdateState(): Promise<UpdateState>;
+  getUpdateState(): Promise<UpdateSnapshot>;
   /** 订阅更新状态广播（检查中/发现新版本/下载进度/可安装），返回取消订阅函数 */
-  onUpdateState(cb: (state: UpdateState) => void): () => void;
+  onUpdateState(cb: (snapshot: UpdateSnapshot) => void): () => void;
   /** 用系统浏览器打开下载页（更新检查失败时的手动下载兜底） */
   openDownloadPage(): Promise<void>;
   /** 导出便签为图片：copy 写剪贴板 / save 弹保存对话框写盘；

@@ -267,6 +267,11 @@ token 不出现在任何接口响应与日志中。
 
 ## Electron 内部窗口初始化
 
+- 更新偏好存于本机应用设置。 `update:set-mode` 接受 `automatic`、`notify`、`manual`，旧设置默认 `automatic`。
+  `update:get-state` 和 `update:state` 下发 `{ mode, support, state }`，其中 `support` 为 `available`、
+  `development` 或 `external`。`update:check`、`update:download`、`update:install` 分别请求检查、下载和安装。
+  安装复用便签保存握手，保存失败时保留便签窗口。
+
 - 应用高级设置 `copyAllFormat` 接受 `markdown`（默认）或 `plain`，控制主界面与便签的「复制全部」。
   缺失或非法磁盘值回退 Markdown，IPC 拒绝非法写入，磁盘写入失败保留旧值并回报错误；通过既有高级设置广播即时同步。
   右键/更多菜单临时选择不修改偏好，不影响 Ctrl+C，也不改笔记文件。

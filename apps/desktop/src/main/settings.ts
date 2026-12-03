@@ -1,7 +1,8 @@
 import { app } from 'electron';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AdvancedSettings, ResolvedAdvancedSettings } from '../shared/types';
+import type { AdvancedSettings, ResolvedAdvancedSettings, UpdateMode } from '../shared/types';
 import { sanitizeToolbarButtons, TOOLBAR_BUTTON_DEFAULT_ORDER } from '../shared/toolbar';
 
 /**
@@ -17,6 +18,7 @@ interface AppSettings {
   language?: string;
   /** 高级设置选项（全部字段有缺省值；旧 settings.json 无此字段时自然全缺省，零迁移） */
   advanced?: AdvancedSettings;
+  updateMode?: UpdateMode;
 }
 
 /** 高级设置各字段缺省值（= 简洁模型现状）；新增选项必须在此登记缺省 */
@@ -86,6 +88,28 @@ export function getLanguage(): string {
 export function setLanguage(lang: string): void {
   load().language = lang;
   persist();
+}
+
+export function getUpdateMode(): UpdateMode {
+  const mode = load().updateMode;
+  return mode === 'manual' || mode === 'notify' ? mode : 'automatic';
+}
+
+export function setUpdateMode(mode: unknown): void {
+  if (mode !== 'automatic' && mode !== 'notify' && mode !== 'manual') {
+    throw new Error('Invalid update mode');
+  }
+  const settings = load();
+  const target = settingsPath();
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ ...settings, updateMode: mode }, null, 2), { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch { /* 返回原始保存错误。 */ }
+    throw error;
+  }
+  settings.updateMode = mode;
 }
 
 /** 高级设置选项（整对象返回，缺省字段补默认值；toolbarButtons 过校验——

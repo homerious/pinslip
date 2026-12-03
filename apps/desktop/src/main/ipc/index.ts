@@ -13,17 +13,18 @@ import { setMainLanguage, tMain } from '../i18n';
 import { createTray, destroyTray, refreshTrayMenu } from '../tray';
 import { resolveSystemLanguage } from '../../shared/languages';
 import { startVaultWatch } from '../services/vault-watch';
-import { checkForUpdate, getUpdateState, quitAndInstall } from '../updater';
+import { changeUpdateMode, checkForUpdate, downloadUpdate, getUpdateState } from '../updater';
 import { rebindBlankNoteShortcut, rebindQuickCaptureShortcut } from '../shortcuts';
 import { GLOBAL_SHORTCUT_KEYS } from '../../shared/shortcuts';
 
 interface IpcContext {
   windowManager: WindowManager;
   goProcess: GoProcess;
+  requestUpdateInstall: () => Promise<void>;
 }
 
 /** 统一注册全部 IPC handler。 */
-export function registerIpcHandlers({ windowManager, goProcess }: IpcContext): void {
+export function registerIpcHandlers({ windowManager, goProcess, requestUpdateInstall }: IpcContext): void {
   // 运行时信息：未设置保险库时 vaultPath=null（渲染层引导选择，服务不启动）
   ipcMain.handle(IPC.RuntimeInfo, async (event): Promise<RuntimeInfo> => {
     const frame = event.senderFrame;
@@ -279,15 +280,10 @@ export function registerIpcHandlers({ windowManager, goProcess }: IpcContext): v
   });
 
   // 自动更新：主进程 updater 模块是唯一状态权威，这里只做转发
-  ipcMain.handle(IPC.UpdateCheck, () => {
-    checkForUpdate();
-  });
-  ipcMain.handle(IPC.UpdateInstall, async () => {
-    if (!app.isPackaged || getUpdateState().status !== 'downloaded') return;
-    try { await windowManager.flushAllNotes(); quitAndInstall(); }
-    catch { windowManager.reportSaveFailure(); }
-    finally { windowManager.noteCloseGuard.resumeAll(); }
-  });
+  ipcMain.handle(IPC.UpdateCheck, () => checkForUpdate());
+  ipcMain.handle(IPC.UpdateSetMode, (_event, mode: unknown) => changeUpdateMode(mode));
+  ipcMain.handle(IPC.UpdateDownload, () => downloadUpdate());
+  ipcMain.handle(IPC.UpdateInstall, () => requestUpdateInstall());
   ipcMain.handle(IPC.UpdateGetState, () => getUpdateState());
   // 手动下载兜底：URL 固定在主进程，渲染层不能传参，避免 openExternal 被滥用成开放跳转
   ipcMain.handle(IPC.UpdateOpenDownload, async () => {
