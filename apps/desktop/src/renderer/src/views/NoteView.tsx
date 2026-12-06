@@ -127,7 +127,6 @@ const ZOOM_MAX = 200;
 const ZOOM_STEP = 10;
 const ZOOM_DEFAULT = 100;
 
-const TOOLBAR_MAX_HIDDEN_EDIT = 3;
 const TOOLBAR_RESTORE_SPACE = 30;
 
 function toolbarOuterWidth(element: HTMLElement): number {
@@ -200,10 +199,8 @@ export default function NoteView() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** 窗口是否激活（跟随 OS 焦点，比 :focus-within 可靠——点面板任意处都算） */
   const [active, setActive] = useState(() => document.hasFocus());
-  /** 工具栏收起档位：依次隐藏 3 个编辑按钮、复制全部、保存与同步状态。 */
+  /** 工具栏收起档位：先从左区末尾隐藏编辑按钮，再收起复制全部、保存与同步状态。 */
   const [toolbarHidden, setToolbarHidden] = useState(0);
-  const hiddenEdit = Math.min(toolbarHidden, TOOLBAR_MAX_HIDDEN_EDIT);
-  const hiddenAux = toolbarHidden - hiddenEdit;
   /** 工具栏左区按钮的用户自定义顺序（有序 id 列表；缺省 = 现状顺序）。
    *  挂载读 getAdvanced + 订阅 advanced:changed 广播即时重排 */
   const [toolbarOrder, setToolbarOrder] = useState<string[]>(() => [
@@ -1191,6 +1188,10 @@ export default function NoteView() {
     .filter((b): b is EditButtonDef => !!b);
   const displayedEditButtons = orderedEditButtons.slice(0, TOOLBAR_DISPLAY_LIMIT);
   const displayedEditCount = displayedEditButtons.length;
+  // 左区只保留排序第一的按钮也可以，优先给右区留出完整空间。
+  const maxHiddenEdit = Math.max(0, displayedEditCount - 1);
+  const hiddenEdit = Math.min(toolbarHidden, maxHiddenEdit);
+  const hiddenAux = toolbarHidden - hiddenEdit;
   const visibleEditButtons = displayedEditButtons.slice(0, displayedEditCount - hiddenEdit);
 
   useLayoutEffect(() => {
@@ -1210,17 +1211,17 @@ export default function NoteView() {
       const fixedWidth = toolbarOuterWidth(tag) + toolbarOuterWidth(divider) + 2 * buttonWidth;
       const statusWidth = status.getBoundingClientRect().width + (syncConfigured ? buttonWidth : 0);
       const withCopy = fixedWidth + statusWidth + buttonWidth;
-      const widths = Array.from({ length: TOOLBAR_MAX_HIDDEN_EDIT + 1 }, (_, hidden) =>
+      const widths = Array.from({ length: maxHiddenEdit + 1 }, (_, hidden) =>
         withCopy + (displayedEditCount - hidden) * buttonWidth,
       );
-      const compact = fixedWidth + (displayedEditCount - TOOLBAR_MAX_HIDDEN_EDIT) * buttonWidth;
+      const compact = fixedWidth + (displayedEditCount - maxHiddenEdit) * buttonWidth;
       widths.push(compact + statusWidth, compact);
 
-      // 用各档实际所需宽度直接算出结果。恢复时保留迟滞，并确认恢复后的档位也能放下。
+      // 每档按实际宽度判断。右区按钮能放下就恢复，左区回填仍留出迟滞空间。
       const firstFit = widths.findIndex((width) => width <= available);
       const minimumHidden = firstFit === -1 ? widths.length - 1 : firstFit;
       setToolbarHidden((current) => {
-        let next = Math.max(current, minimumHidden);
+        let next = Math.max(Math.min(current, maxHiddenEdit), minimumHidden);
         while (next > minimumHidden && available - widths[next] > TOOLBAR_RESTORE_SPACE) next--;
         return next;
       });
@@ -1231,7 +1232,7 @@ export default function NoteView() {
     observer.observe(toolbar);
     observer.observe(status);
     return () => observer.disconnect();
-  }, [collapsed, displayedEditCount, saveStatusText, syncConfigured]);
+  }, [collapsed, displayedEditCount, maxHiddenEdit, saveStatusText, syncConfigured]);
 
   const exportButtonVisible = !collapsed && visibleEditButtons.some(button => button.key === 'export');
   useLayoutEffect(() => {
