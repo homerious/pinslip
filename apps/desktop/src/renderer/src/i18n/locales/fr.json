@@ -212,6 +212,8 @@
     "untagged": "Sans étiquette ({{count}})"
   },
   "settings": {
+    "about": "À propos de PinSlip",
+    "donate": "Faire un don",
     "rememberManagerLayout": "Mémoriser la taille et la position du gestionnaire",
     "rememberManagerLayoutHint": "Restaure la taille et la position au prochain lancement. Désactiver efface la disposition enregistrée sans déplacer la fenêtre actuelle.",
     "resetManagerLayout": "Rétablir la disposition par défaut",

@@ -212,6 +212,8 @@
     "untagged": "Untagged ({{count}})"
   },
   "settings": {
+    "about": "About PinSlip",
+    "donate": "Donate",
     "rememberManagerLayout": "Remember manager size and position",
     "rememberManagerLayoutHint": "Restore the manager’s size and position on the next launch. Turning this off clears the saved layout without moving the current window.",
     "resetManagerLayout": "Restore default layout",

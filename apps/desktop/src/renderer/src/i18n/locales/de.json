@@ -212,6 +212,8 @@
     "untagged": "Ohne Tag ({{count}})"
   },
   "settings": {
+    "about": "Über PinSlip",
+    "donate": "Spenden",
     "rememberManagerLayout": "Größe und Position des Verwaltungsfensters merken",
     "rememberManagerLayoutHint": "Größe und Position beim nächsten Start wiederherstellen. Ausschalten löscht die gespeicherte Anordnung, ohne das aktuelle Fenster zu bewegen.",
     "resetManagerLayout": "Standardanordnung wiederherstellen",

@@ -99,6 +99,7 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener(IPC.UpdateState, listener);
   },
   openDownloadPage: () => ipcRenderer.invoke(IPC.UpdateOpenDownload),
+  openWebsite: (page) => ipcRenderer.invoke(IPC.OpenWebsite, page),
   exportNoteImage: (payload) => ipcRenderer.invoke(IPC.ExportImage, payload),
   onExportPayload: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: ExportImagePayload): void =>

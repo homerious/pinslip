@@ -212,6 +212,8 @@
     "untagged": "无标签（{{count}}）"
   },
   "settings": {
+    "about": "关于 PinSlip",
+    "donate": "捐赠",
     "rememberManagerLayout": "记住管理器尺寸和位置",
     "rememberManagerLayoutHint": "下次启动时恢复管理器上次的大小和位置。关闭后清除记忆，当前窗口保持不变。",
     "resetManagerLayout": "恢复默认布局",

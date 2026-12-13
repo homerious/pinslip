@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent } from 'react';
+import type { DragEvent, MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import PlusIcon from '~icons/ph/plus';
@@ -55,6 +55,7 @@ import type {
   UpdateSnapshot,
 } from '@shared/types';
 import { GLOBAL_SHORTCUT_KEYS, GLOBAL_SHORTCUT_LABEL_KEYS } from '@shared/shortcuts';
+import { websiteUrl, type Language, type WebsitePage } from '@shared/languages';
 import { foldersApi, notesApi, settingsApi, trashApi } from '../api/notes';
 import type { TrashStats } from '../api/notes';
 import { syncApi } from '../api/sync';
@@ -139,6 +140,20 @@ function updateHint(t: TFunction, { state, mode, support }: UpdateSnapshot): str
     case 'error':
       return t('update.hintError', { message: state.message });
   }
+}
+
+function WebsiteLink({ page }: { page: WebsitePage }) {
+  const { t, i18n } = useTranslation();
+  const open = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button > 1) return;
+    event.preventDefault();
+    window.api.openWebsite(page).catch(console.error);
+  };
+  return (
+    <a href={websiteUrl(page, i18n.language as Language)} onClick={open} onAuxClick={open}>
+      {page === 'about' ? t('settings.about') : t('settings.donate') + ' ↗'}
+    </a>
+  );
 }
 
 /** 主窗口视图：笔记列表 + 搜索（管理入口；日常新建走便签 ＋ / 托盘 / 快捷键）。
@@ -2361,6 +2376,10 @@ export default function MainView() {
                 </ul>
               </div>
             )}
+
+            <footer className="settings-panel__hint settings-panel__links">
+              <WebsiteLink page="about" /> · <WebsiteLink page="donate" />
+            </footer>
           </div>
         </>
       )}

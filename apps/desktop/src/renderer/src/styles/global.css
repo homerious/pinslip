@@ -1983,6 +1983,21 @@ input.sticky-note__title-input {
   margin-top: 6px;
 }
 
+.settings-panel__links {
+  margin-top: 14px;
+  text-align: center;
+}
+
+.settings-panel__links a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.settings-panel__links a:hover,
+.settings-panel__links a:focus-visible {
+  text-decoration: underline;
+}
+
 /* 开关（开机自启等设置项） */
 .settings-toggle {
   margin-left: auto;

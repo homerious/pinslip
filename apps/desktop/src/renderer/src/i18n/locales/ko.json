@@ -212,6 +212,8 @@
     "untagged": "태그 없음 ({{count}})"
   },
   "settings": {
+    "about": "PinSlip 정보",
+    "donate": "기부하기",
     "rememberManagerLayout": "관리 창 크기 및 위치 기억",
     "rememberManagerLayoutHint": "다음 실행 시 관리 창의 크기와 위치를 복원합니다. 끄면 저장된 배치만 삭제되며 현재 창은 이동하지 않습니다.",
     "resetManagerLayout": "기본 배치 복원",

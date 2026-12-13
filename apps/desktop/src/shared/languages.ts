@@ -8,6 +8,15 @@ export type Language = (typeof SUPPORTED_LANGUAGES)[number];
 /** 语言偏好：'system' = 跟随系统 */
 export type LanguagePreference = 'system' | Language;
 
+export type WebsitePage = 'about' | 'donate';
+
+/** 官网英文无前缀，简体中文使用 zh-Hans。 */
+export function websiteUrl(page: WebsitePage, language: Language): string {
+  const prefix = language === 'en' ? '' : '/' + (language === 'zh-CN' ? 'zh-Hans' : language);
+  const path = page === 'donate' ? '/donate' : '';
+  return 'https://pinslip.app' + (prefix + path || '/');
+}
+
 /** 切换器选项的显示名（各语言的母语写法，不随界面语言变化） */
 export const LANGUAGE_NATIVE_NAMES: Record<Language, string> = {
   'zh-CN': '中文',

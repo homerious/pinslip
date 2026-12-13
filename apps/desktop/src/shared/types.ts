@@ -1,4 +1,5 @@
 // 三进程共享类型。与 docs/api.md 的契约保持一致。
+import type { WebsitePage } from './languages';
 
 /** 便签颜色（空字符串 = 默认黄） */
 export type NoteColor = 'yellow' | 'pink' | 'green' | 'blue' | 'purple' | 'orange' | '';
@@ -336,6 +337,7 @@ export interface ElectronAPI {
   onUpdateState(cb: (snapshot: UpdateSnapshot) => void): () => void;
   /** 用系统浏览器打开下载页（更新检查失败时的手动下载兜底） */
   openDownloadPage(): Promise<void>;
+  openWebsite(page: WebsitePage): Promise<void>;
   /** 导出便签为图片：copy 写剪贴板 / save 弹保存对话框写盘；
    *  主进程开隐藏离屏窗渲染，全程不触碰真实便签窗口几何 */
   exportNoteImage(payload: ExportImagePayload): Promise<ExportImageResult>;

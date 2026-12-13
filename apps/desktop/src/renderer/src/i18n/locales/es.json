@@ -212,6 +212,8 @@
     "untagged": "Sin etiqueta ({{count}})"
   },
   "settings": {
+    "about": "Acerca de PinSlip",
+    "donate": "Donar",
     "rememberManagerLayout": "Recordar tamaño y posición del gestor",
     "rememberManagerLayoutHint": "Restaura el tamaño y la posición en el próximo inicio. Al desactivarlo se borra la disposición guardada sin mover la ventana actual.",
     "resetManagerLayout": "Restaurar disposición predeterminada",

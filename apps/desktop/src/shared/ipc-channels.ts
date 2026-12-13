@@ -87,6 +87,7 @@ export const IPC = {
   UpdateState: 'update:state',
   /** 用系统浏览器打开下载页（更新检查失败时的手动下载兜底） */
   UpdateOpenDownload: 'update:open-download',
+  OpenWebsite: 'app:open-website',
   /** 导出便签为图片（渲染→主进程，带 ExportImagePayload；主进程开隐藏离屏窗渲染后截图） */
   ExportImage: 'export:image',
   /** 导出窗挂载握手（导出窗→主进程）：订阅就绪可收 payload；did-finish-load 时

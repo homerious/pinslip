@@ -11,7 +11,7 @@ import { getVaultPath, setVaultPath, getLanguage, setLanguage, getAdvanced, setA
 import { getAutoStart, setAutoStart } from '../autostart';
 import { setMainLanguage, tMain } from '../i18n';
 import { createTray, destroyTray, refreshTrayMenu } from '../tray';
-import { resolveSystemLanguage } from '../../shared/languages';
+import { resolveLanguage, resolveSystemLanguage, websiteUrl } from '../../shared/languages';
 import { startVaultWatch } from '../services/vault-watch';
 import { changeUpdateMode, checkForUpdate, downloadUpdate, getUpdateState } from '../updater';
 import { rebindBlankNoteShortcut, rebindQuickCaptureShortcut } from '../shortcuts';
@@ -288,6 +288,10 @@ export function registerIpcHandlers({ windowManager, goProcess, requestUpdateIns
   // 手动下载兜底：URL 固定在主进程，渲染层不能传参，避免 openExternal 被滥用成开放跳转
   ipcMain.handle(IPC.UpdateOpenDownload, async () => {
     await shell.openExternal('https://github.com/homerious/pinslip/releases/latest');
+  });
+  ipcMain.handle(IPC.OpenWebsite, (_event, page: unknown) => {
+    if (page !== 'about' && page !== 'donate') throw new Error('Invalid website page');
+    return shell.openExternal(websiteUrl(page, resolveLanguage(getLanguage(), app.getLocale())));
   });
 
   // 导出便签为图片：主进程开隐藏离屏窗渲染 ExportView 后截图
