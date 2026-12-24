@@ -32,6 +32,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/notes/previews", h.previews)
 	mux.HandleFunc("GET /api/notes/search", h.search)
 	mux.HandleFunc("POST /api/notes/quick", h.quick)
+	mux.HandleFunc("GET /api/notes/{id}/history", h.versions)
+	mux.HandleFunc("GET /api/notes/{id}/history/{key}", h.previewVersion)
+	mux.HandleFunc("POST /api/notes/{id}/history/{key}/copy", h.copyVersion)
+	mux.HandleFunc("DELETE /api/notes/{id}/history", h.clearVersions)
 	mux.HandleFunc("GET /api/notes/{id}", h.get)
 	mux.HandleFunc("PUT /api/notes/{id}", h.save)
 	mux.HandleFunc("DELETE /api/notes/{id}", h.remove)
@@ -46,6 +50,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/clipper/notes", h.clip)
 	mux.HandleFunc("POST /api/clipper/attachments", h.uploadAttachment)
+	mux.HandleFunc("GET /api/trash/notes", h.deletedNotes)
+	mux.HandleFunc("POST /api/trash/restore", h.restore)
 	mux.HandleFunc("GET /api/trash/stats", h.trashStats)
 	mux.HandleFunc("POST /api/trash/empty", h.emptyTrash)
 	mux.HandleFunc("GET /api/settings", h.getSettings)
@@ -114,11 +120,36 @@ func (h *Handler) clip(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.Delete(r.PathValue("id")); err != nil {
+	key, err := h.svc.deleteWithKey(r.PathValue("id"), "")
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "key": key})
+}
+func (h *Handler) deletedNotes(w http.ResponseWriter, r *http.Request) {
+	entries, err := h.svc.store.DeletedNotes()
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, entries)
+}
+func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key    string
+		Folder *string
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	n, err := h.svc.restore(in.Key, in.Folder)
+	if err != nil {
+		writeError(w, 409, err)
+		return
+	}
+	writeJSON(w, 200, n)
 }
 
 // move 把笔记移动到 notes/ 下的指定文件夹：POST /api/notes/{id}/move {folder}。
@@ -210,7 +241,7 @@ func (h *Handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	hits, err := h.svc.Search(q, limit)
+	hits, err := h.svc.filteredSearch(q, limit, r.URL.Query())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -290,12 +321,13 @@ func (h *Handler) getSettings(w http.ResponseWriter, _ *http.Request) {
 // （回收区天数/MCP 开关/速记设置），整体替换会把其他字段抹回缺省
 // （与 sync token「空串=不修改」同种语义）。
 func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
+	cur := h.svc.GetSettings()
 	var in storage.Settings
+	in.TrashRetentionDays = cur.TrashRetentionDays
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	cur := h.svc.GetSettings()
 	if in.McpEnabled == nil {
 		in.McpEnabled = cur.McpEnabled
 	}

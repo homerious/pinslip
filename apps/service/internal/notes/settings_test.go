@@ -33,9 +33,12 @@ func TestSaveSettingsPreservesMcpEnabled(t *testing.T) {
 	}
 
 	// 显式带 mcpEnabled=true 的 PUT 生效（开关可被重新打开）
-	req = httptest.NewRequest("PUT", "/api/settings", strings.NewReader(`{"trashRetentionDays":7,"mcpEnabled":true}`))
+	req = httptest.NewRequest("PUT", "/api/settings", strings.NewReader(`{"mcpEnabled":true}`))
 	rec = httptest.NewRecorder()
 	h.saveSettings(rec, req)
+	if svc.GetSettings().TrashRetentionDays != 7 {
+		t.Fatal("retention changed on partial write")
+	}
 	if !svc.GetSettings().IsMcpEnabled() {
 		t.Error("显式 mcpEnabled=true 应开启开关")
 	}

@@ -171,7 +171,7 @@ export function setNoteWindowCollapsed(
   noteId: string,
   collapsed: boolean,
   /** 几何提交完成回调（便签组联动用）：展开在动画起点提交后触发，
-   *  折叠在动画末提交后触发；幂等/自愈路径（几何未变）不触发 */
+   *  折叠提交或撤销预排时触发；重复的幂等指令不触发 */
   onCommitted?: () => void,
 ): void {
   if (win.isDestroyed()) return;
@@ -181,6 +181,7 @@ export function setNoteWindowCollapsed(
   const saved = getWindowStateRaw(key);
   // 幂等判定：展开态最小高度 160，任何 ≤ 折叠高度+ε 的窗口必处于折叠态
   const isCollapsedNow = dip.height <= NOTE_COLLAPSED_HEIGHT + 4;
+  const interrupted = winCommitTimers.has(win.id);
   cancelCommit(win);
   // 宽度物理锚定 + 干净格点（与吸附落位同纪律）：优先吸附侧权威物理宽度，
   // 没有则报告值×K 后量化到格点。喂出的 DIP 全是精确整数，提交后零通胀
@@ -234,7 +235,17 @@ export function setNoteWindowCollapsed(
     // 已是展开态:几何正常(≥展开最小高)才 no-op——正常展开窗口受 minHeight
     // 约束必然 ≥160;(68,160] 死区高度是脏数据恢复出来的,继续走展开流程矫正
     // (渲染层加载时无条件重放 collapsed,命中这里即状态一致)
-    if (!isCollapsedNow && dip.height >= NOTE_MIN_EXPANDED_HEIGHT) return;
+    if (!isCollapsedNow && dip.height >= NOTE_MIN_EXPANDED_HEIGHT) {
+      // 折叠仅完成了状态切换和组内预排，窗口仍是展开尺寸。
+      // 撤销这两项副作用即可，不回读尺寸再提交一次几何。
+      if (interrupted) {
+        win.setResizable(true);
+        win.setMinimumSize(220, NOTE_MIN_EXPANDED_HEIGHT);
+        markCollapsed(key, false);
+        onCommitted?.();
+      }
+      return;
+    }
     // 位置/宽度不动（折叠只压高度），高度用构造单位（≈物理）直接量化。
     // 高度下限判定：历史脏数据可能把 expanded 记成不合常理的小值
     // （< 展开态最小高度，正常交互到不了），视为损坏，回退新建便签默认高度
@@ -243,7 +254,7 @@ export function setNoteWindowCollapsed(
     const hPhys = useDefault ? qz(NOTE_DEFAULT_HEIGHT) : qz(restored);
     const xPhys = qz(dip.x * cal.k);
     const yPhys = qz(dip.y * cal.k);
-    // 动画起点一次性提交几何：窗口先到位，卡片 CSS 动画向下长入（下方透明区 180ms）
+    // 动画起点一次性提交几何：窗口先到位，卡片 CSS 动画向下长入（下方透明区 160ms）
     win.setBounds({
       x: xPhys / cal.k,
       y: yPhys / cal.k,
@@ -260,6 +271,6 @@ export function setNoteWindowCollapsed(
     win.setResizable(true);
     win.setMinimumSize(220, NOTE_MIN_EXPANDED_HEIGHT);
     markCollapsed(key, false);
-    onCommitted?.(); // 便签组联动：兄弟下移让位（与卡片 CSS 长入大致同步，160ms vs 180ms）
+    onCommitted?.(); // 便签组联动：兄弟下移让位（与卡片 CSS 长入同为 160ms）
   }
 }

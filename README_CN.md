@@ -69,12 +69,15 @@ PinSlip 会帮你列出以前用过的，回车就能选中。找文件时，便
 按 `Ctrl+Enter` 保存，窗口留着让你继续写。速记可以一条一张，也可以按时间顺序
 汇到一张「速记 今日」。按键不顺手，在设置里换一个就好。
 
-### 网页上看到好内容，一键收进来
+### 用 PinSlip Clipper 把网页正文存成 Markdown 便签
 
-Chrome 和 Firefox 扩展里可以收下选中的一段话、一个链接、文章正文，
-或者当前网页画面的截图。保存正文时会提取文章内容、转成 Markdown，并带上出处，
-以后想回去看原文也找得到。只想随手写一句？点扩展图标就能打开速记。
-在桌面端的「浏览器剪藏」里生成配对码，到扩展里输一次就能用，也可以随时撤销授权。
+[Chrome 网上应用店](https://chromewebstore.google.com/detail/pinslip-clipper/figafcclhehdimjjdjncloffemellmfo) · [Microsoft Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/pinslip-clipper/dejjpjfhcoehpfcdiofmjhkiaangkdlm) · [Firefox 附加组件](https://addons.mozilla.org/zh-CN/firefox/addon/pinslip-clipper/)
+
+在网页上右键选择「剪藏正文到 PinSlip」，文章就会连同原文链接一起存入本地收件箱。
+也可以保存选中的一段话、一条链接或网页可见区域的截图。只想随手写一句？点扩展图标就能打开速记。
+
+保持 PinSlip 桌面端运行，在「设置 → 浏览器剪藏」生成配对码，两分钟内在扩展设置中输入。
+配对后可随时在桌面端撤销授权。
 
 ### 多台电脑？便签可以跟着你走
 
@@ -152,7 +155,7 @@ pinslip/
 ├── apps/
 │   ├── desktop/          # Electron + React 桌面端（pnpm workspace 成员）
 │   ├── service/          # Go 本地服务（go.mod 独立，内置 MCP server）
-│   └── extension/        # 浏览器插件（Chrome / Firefox）
+│   └── extension/        # 浏览器插件（Chrome / Edge / Firefox）
 ├── docs/                 # 文档（用户手册 / CHANGELOG / API 契约）
 ├── skills/               # 给 AI agent 的 pinslip skill（教它调用 MCP）
 ├── scripts/              # 编排脚本（dev / build-service）

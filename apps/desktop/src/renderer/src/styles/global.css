@@ -106,11 +106,16 @@ button {
 }
 
 /* ===== 便签窗口（sticky-note） ===== */
+.sticky-note-shell {
+  /* 高度由卡片撑开。外框绝对定位，和卡片在同一布局帧更新。 */
+  position: relative;
+  margin: var(--note-margin);
+}
+
 .sticky-note {
   /* 收缩出透明边距：窗口是透明无框的，贴满窗口的阴影会被 OS 裁掉 */
   width: calc(100vw - var(--note-margin) * 2);
   height: calc(100vh - var(--note-margin) * 2);
-  margin: var(--note-margin);
   display: flex;
   flex-direction: column;
   /* 不透明便签底色（窗口 transparent 仅用于圆角裁切） */
@@ -129,11 +134,11 @@ button {
   height: 32px;
 }
 
-/* 折叠/展开的高度过渡只在切换瞬间挂（180ms，与 shared/anim.ts COLLAPSE_ANIM_MS 同步），
+/* 折叠/展开的高度过渡只在切换瞬间挂（160ms，与 shared/anim.ts COLLAPSE_ANIM_MS 同步），
    平时拖拽改尺寸不挂 transition——否则窗口 resize 时卡片滞后跟手 */
 .sticky-note.is-collapse-anim {
   transition:
-    height 180ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    height 160ms cubic-bezier(0.333333, 1, 0.666667, 1),
     box-shadow 0.15s ease;
 }
 
@@ -201,6 +206,19 @@ button {
     0 12px 26px -8px rgba(59, 130, 246, 0.18);
 }
 
+/* 即使阴影向外偏移，模糊半径仍会在接缝两侧留下非零 alpha。
+   从卡片边界裁掉内侧阴影，外侧保留完整透明边距。外框和组手柄是兄弟节点。 */
+.sticky-note.is-grouped {
+  --outer-shadow: calc(-1 * var(--note-margin));
+  clip-path: inset(0 var(--outer-shadow));
+}
+.sticky-note.is-grouped.is-group-first {
+  clip-path: inset(var(--outer-shadow) var(--outer-shadow) 0);
+}
+.sticky-note.is-grouped.is-group-last {
+  clip-path: inset(0 var(--outer-shadow) var(--outer-shadow));
+}
+
 /* 成组预告：拖动中两张卡片重叠 ≥50% 时双向点亮（实时跟随，拖开即消）；
    在原阴影上叠高亮圈 + 蓝光晕。规则放组态样式之后，确保盖住角色阴影 */
 .sticky-note.is-group-hover,
@@ -214,17 +232,14 @@ button {
 /* 拼缝外框：整组的连续外轮廓（Figma Frame 式整体感）。每个成员画一段——
    首位画上边+左右（顶圆角），中间只画左右，末位画左右+下边（底圆角）；
    纵向探出 4px（3px 外扩 + 1px 过缝），跨过 2px 卡片缝隙与相邻段相接成直线。
-   必须是卡片外的兄弟节点 fixed 定位：卡片 overflow:hidden，伪元素画不到
+   必须是卡片外的兄弟节点，跟随外层容器定位：卡片 overflow:hidden，伪元素画不到
    卡片外（同组手柄的存在理由）。pointer-events:none：框在透明边距里，
    绝不能抢点击。--frame-c 用变量表达默认/点亮两档，避免点亮时给中间成员
    补出横边线 */
 .sticky-note__groupframe {
   --frame-c: rgba(59, 130, 246, 0.5);
-  position: fixed;
-  top: 12px; /* 卡片 16px 边距外 4px（3px 外扩 + 1px 过缝） */
-  bottom: 12px;
-  left: 13px; /* 外扩 3px */
-  right: 13px;
+  position: absolute;
+  inset: -4px -3px;
   border: 2px solid transparent;
   border-left-color: var(--frame-c);
   border-right-color: var(--frame-c);
@@ -3658,3 +3673,154 @@ input.sticky-note__title-input {
   color: #666;
   margin-top: 3px;
 }
+
+.note-list > .search-hit:first-child { margin-top: 2px; }
+.note-list li.search-hit {
+  padding-top: 12px;
+  padding-right: 38px;
+}
+.search-hit .note-list__copy-all { right: 8px; }
+.search-hit.is-current { outline: 1px solid currentColor; outline-offset: -2px; }
+
+.main-view__search { display:flex; gap:6px; }
+.main-view__search input { min-width:0; }
+.main-view__search button, .search-filters button, .search-filters select {
+  font:inherit; color:inherit; background:transparent; border:1px solid #8886;
+  border-radius:6px; padding:4px 7px; cursor:pointer; min-width:0;
+}
+.main-view__search button[aria-pressed=true] { background:#dca42655; }
+.search-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  margin-top: 8px;
+  gap: 8px;
+  font-size: 12px;
+}
+.search-filters label { display: flex; align-items: center; gap: 5px; }
+.search-filters select { background: var(--mv-control-bg); color: var(--mv-control-fg); }
+@media (max-width: 330px) {
+  .search-filters select { grid-column: 1 / -1; }
+}
+
+/* 删除后的状态与操作共用一条提示。长译文可折行，关闭按钮固定在末端。 */
+.recovery-undo {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, max-content) 24px;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 6px 7px 6px 10px;
+  border: 1px solid #e0a22e77;
+  border-radius: 9px;
+  background: color-mix(in srgb, #ffca39 15%, var(--mv-card));
+  color: var(--mv-fg);
+  font-size: 12px;
+}
+.recovery-undo span, .recovery-undo button, .note-history button, .settings-panel__btn.recovery-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.recovery-undo svg, .note-history svg, .recovery-toggle svg { flex: none; font-size: 15px; }
+.recovery-undo button, .note-history button {
+  justify-content: center;
+  padding: 6px 9px;
+  max-width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+.recovery-undo .recovery-undo__action, .note-history__actions button:first-child {
+  background: #ffe477;
+  color: #49340e;
+  box-shadow: inset 0 0 0 1px #c3830033;
+}
+.recovery-undo .recovery-undo__action:hover, .note-history__actions button:first-child:hover { background: #ffd342; }
+.recovery-undo .recovery-undo__dismiss { color: var(--mv-text); padding: 5px; }
+.recovery-undo__dismiss:hover { background: var(--mv-hover); }
+.recovery-undo small { grid-column: 1 / -1; font-size: 11px; }
+.recovery-undo button:disabled, .note-history button:disabled { opacity: .55; cursor: default; }
+
+.settings-panel__btn.recovery-toggle {
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+  text-align: start;
+  color: var(--mv-fg);
+  background: var(--mv-bg);
+  border-color: var(--mv-card-border);
+  border-radius: 8px;
+}
+.recovery-toggle svg:last-child, .note-history__toggle svg:last-child { margin-inline-start: auto; }
+.recovery-toggle[aria-expanded=true] svg:last-child,
+.note-history__toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.recovery-toggle:hover, .recovery-toggle[aria-expanded=true] { background: var(--mv-rename-bg); }
+.recovery-list { font-size: 12px; overflow-y: auto; max-height: 256px; }
+.recovery-target { display: grid; gap: 5px; font-size: 11px; color: var(--mv-text); padding: 9px 1px; }
+.recovery-list select, .note-history select {
+  min-width: 0;
+  width: 100%;
+  padding: 6px 7px;
+  color: var(--mv-control-fg, #484135);
+  background: var(--mv-control-bg, #fff);
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--mv-border, #ded8cd);
+  border-radius: 6px;
+}
+.recovery-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 2px;
+}
+.recovery-item + .recovery-item, .recovery-target + .recovery-item { border-top: 1px solid var(--mv-hairline); }
+.recovery-item strong, .recovery-item small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recovery-item strong { font-weight: 500; color: var(--mv-fg); }
+.recovery-item small { color: var(--mv-text); font-size: 11px; margin-top: 4px; }
+.recovery-item .settings-panel__btn { padding: 5px 8px; }
+.recovery-list p { padding: 10px 0; text-align: center; color: var(--mv-text); }
+.recovery-list [role=alert] { color: var(--pin-red); }
+
+/* 历史与便签信息弹窗同色，保留提示放在副本操作后面。 */
+.note-history {
+  margin-top: 12px;
+  border: 1px solid #e6dfd2;
+  border-radius: 9px;
+  background: #faf7ef;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.note-history .note-history__toggle { padding: 9px; width: 100%; gap: 7px; }
+.note-history__toggle:hover { background: #efe8d780; }
+.note-history__toggle span { font-size: 11px; background: #ebe5d9; border-radius: 10px; padding: 0 6px; }
+.note-history__body { padding: 0 9px 9px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.note-history pre {
+  min-height: 56px;
+  max-height: clamp(76px, 28vh, 180px);
+  padding: 9px;
+  border-radius: 6px;
+  border: 1px solid #ebe6dc;
+  font: inherit;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  background: #fff;
+}
+.note-history__actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.note-history__actions button:last-child { color: #a33128; font-weight: 500; }
+.note-history__actions button:last-child:hover, .note-history__actions button.is-confirm { background: #ffe2dc; }
+.note-history__body p { font-size: 11px; color: #716b60; }
+.note-history__body [role=alert] { color: #a33128; }

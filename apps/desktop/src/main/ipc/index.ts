@@ -14,7 +14,7 @@ import { createTray, destroyTray, refreshTrayMenu } from '../tray';
 import { resolveLanguage, resolveSystemLanguage, websiteUrl } from '../../shared/languages';
 import { startVaultWatch } from '../services/vault-watch';
 import { changeUpdateMode, checkForUpdate, downloadUpdate, getUpdateState } from '../updater';
-import { rebindBlankNoteShortcut, rebindQuickCaptureShortcut } from '../shortcuts';
+import { rebindBlankNoteShortcut, rebindQuickCaptureShortcut, rebindDesktopNotesShortcut } from '../shortcuts';
 import { GLOBAL_SHORTCUT_KEYS } from '../../shared/shortcuts';
 
 interface IpcContext {
@@ -209,7 +209,7 @@ export function registerIpcHandlers({ windowManager, goProcess, requestUpdateIns
 
   // 高级设置：整对象读取（缺省已补）；按键部分更新。trayIcon 变化立即
   // 应用（销毁/重建托盘），taskbarIcon 变化立即应用（主窗口 setSkipTaskbar，
-  // 窗口未创建时由建窗读取补齐），blankNoteShortcut/quickCaptureShortcut 变化原子重绑
+  // 窗口未创建时由建窗读取补齐），全局快捷键变化原子重绑
   // 全局快捷键（重绑失败抛错回渲染层，设置不持久化、旧绑定不丢），其余字段持久化即生效，
   // 返回补齐后的完整对象
   ipcMain.handle(IPC.SettingsGetAdvanced, () => getAdvanced());
@@ -232,23 +232,27 @@ export function registerIpcHandlers({ windowManager, goProcess, requestUpdateIns
       (nextNoteShortcut === 'off' || !GLOBAL_SHORTCUT_KEYS.includes(nextNoteShortcut))) {
       throw new Error('Enable the new note shortcut before clipboard prefill');
     }
-    // 空白便签/速记快捷键：原子重绑先行——新键注册失败则整体不生效（不持久化、不丢旧绑定）
-    if (patch.blankNoteShortcut !== undefined && patch.blankNoteShortcut !== before.blankNoteShortcut) {
-      rebindBlankNoteShortcut(patch.blankNoteShortcut);
-    }
-    if (
-      patch.quickCaptureShortcut !== undefined &&
-      patch.quickCaptureShortcut !== before.quickCaptureShortcut
-    ) {
-      rebindQuickCaptureShortcut(patch.quickCaptureShortcut);
+    if (patch.desktopNotesShortcut !== undefined && patch.desktopNotesShortcut !== 'off' &&
+        !GLOBAL_SHORTCUT_KEYS.includes(patch.desktopNotesShortcut)) {
+      throw new TypeError('Invalid desktopNotesShortcut');
     }
     const autoStartEnabled = patch.autoStartHidden !== undefined ? getAutoStart() : false;
+    const undo: (() => void)[] = [];
     try {
+      // 组合更新时，后续注册或写盘失败也要复原前面已更换的键。
+      for (const [field, rebind] of [
+        ['blankNoteShortcut', rebindBlankNoteShortcut],
+        ['quickCaptureShortcut', rebindQuickCaptureShortcut],
+        ['desktopNotesShortcut', rebindDesktopNotesShortcut],
+      ] as const) {
+        const key = patch[field];
+        if (key === undefined || key === before[field]) continue;
+        rebind(key);
+        undo.push(() => rebind(before[field]));
+      }
       setAdvanced(patch);
     } catch (error) {
-      // 组合更新包含剪贴板偏好时，磁盘失败同样回滚已重绑的键位。
-      if (patch.blankNoteShortcut !== undefined) rebindBlankNoteShortcut(before.blankNoteShortcut);
-      if (patch.quickCaptureShortcut !== undefined) rebindQuickCaptureShortcut(before.quickCaptureShortcut);
+      for (const rollback of undo.reverse()) rollback();
       throw error;
     }
     if (patch.autoStartHidden !== undefined && autoStartEnabled) setAutoStart(true);
@@ -261,7 +265,8 @@ export function registerIpcHandlers({ windowManager, goProcess, requestUpdateIns
       else destroyTray();
     }
     // 菜单从 getAdvanced 读键位，必须等新设置持久化后再重建。
-    if (before.quickCaptureShortcut !== after.quickCaptureShortcut) refreshTrayMenu();
+    if (before.quickCaptureShortcut !== after.quickCaptureShortcut ||
+        before.desktopNotesShortcut !== after.desktopNotesShortcut) refreshTrayMenu();
     if (before.taskbarIcon !== after.taskbarIcon) {
       windowManager.setAllWindowsSkipTaskbar(!after.taskbarIcon);
     }
@@ -275,8 +280,11 @@ export function registerIpcHandlers({ windowManager, goProcess, requestUpdateIns
   ipcMain.handle(IPC.MainWindowResetLayout, () => windowManager.resetManagerLayout());
 
   // 笔记变更广播：任一渲染进程上报 → 转发主窗口刷新列表
-  ipcMain.on(IPC.NotesChanged, () => {
-    windowManager.broadcastNotesChanged();
+  windowManager.onDesktopVisibilityChanged = refreshTrayMenu;
+  ipcMain.handle(IPC.DesktopVisibility, () => windowManager.desktopNotesHidden());
+  ipcMain.handle(IPC.DesktopToggle, () => windowManager.toggleDesktopNotes());
+  ipcMain.on(IPC.NotesChanged, (_event, key) => {
+    windowManager.broadcastNotesChanged(typeof key === 'string' ? key : undefined);
   });
 
   // 自动更新：主进程 updater 模块是唯一状态权威，这里只做转发

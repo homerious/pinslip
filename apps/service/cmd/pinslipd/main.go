@@ -23,9 +23,21 @@ import (
 	"pinslip/service/pkg/utils"
 )
 
-const version = "1.0.1"
+// 独立运行时由构建脚本通过 -ldflags 注入。
+var buildVersion string
+
+func productVersion(desktop, build string) string {
+	if desktop != "" {
+		return desktop
+	}
+	if build != "" {
+		return build
+	}
+	return "dev"
+}
 
 func main() {
+	version := productVersion(os.Getenv("PINSLIP_PRODUCT_VERSION"), buildVersion)
 	logger := utils.NewLogger()
 
 	access, err := server.NewLocalAccess(
@@ -42,6 +54,8 @@ func main() {
 		logger.Fatal("创建数据目录失败", "error", err)
 	}
 
+	startWindowPinPipe()
+
 	engine := storage.NewEngine(cfg.NotesDir(), cfg.InboxDir(), cfg.AttachDir())
 
 	db, err := index.Open(cfg.DBPath())
@@ -51,6 +65,9 @@ func main() {
 	defer db.Close()
 
 	svc := notes.NewService(engine, db)
+	if err := engine.CleanHistory(time.Now()); err != nil {
+		logger.Error("本地历史清理失败", "error", err)
+	}
 	if err := svc.Reindex(); err != nil {
 		logger.Error("重建索引失败（继续运行）", "error", err)
 	}

@@ -55,6 +55,18 @@ export class GoProcess {
     return fetch(`http://127.0.0.1:${goPort}${path}`, { ...init, headers, redirect: 'error' });
   }
 
+  /** 仅主进程持有子进程 stdin，句柄取自便签 BrowserWindow，不接受外部输入。 */
+  setNativePin(handle: number, pinned: boolean): boolean {
+    const input = this.child?.stdin;
+    if (process.platform !== 'win32' || !input?.writable || input.destroyed) return false;
+    try {
+      input.write(`${pinned ? 'pin' : 'unpin'} ${handle}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   getPort(): number {
     return this.port;
   }
@@ -114,10 +126,14 @@ export class GoProcess {
           ...process.env,
           PINSLIP_DATA_DIR: getVaultPath() ?? '',
           PINSLIP_DESKTOP_TOKEN: goToken,
+          PINSLIP_WINDOW_OWNER_PID: process.platform === 'win32' ? String(process.pid) : '',
+          PINSLIP_PRODUCT_VERSION: app.getVersion(),
           PINSLIP_DESKTOP_ORIGIN: devRenderer ? new URL(devRenderer).origin : '',
           PINSLIP_CLIPPER_CREDENTIALS: path.join(app.getPath('userData'), 'clipper-credentials.json'),
         },
       });
+      // 服务退出或切库时管道可能已经关闭，窗口控制器会复查并有限重试。
+      child.stdin.on('error', () => child.stdin.destroy());
       this.child = child;
 
       const timer = setTimeout(() => {

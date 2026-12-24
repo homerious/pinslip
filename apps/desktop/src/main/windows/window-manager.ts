@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
+import { WindowsNotePin } from './windows-note-pin';
 import { NoteCloseGuard } from './note-close-guard';
 import { tMain } from '../i18n';
 import { createNoteWindow, NOTE_COLLAPSED_HEIGHT, setNoteWindowCollapsed } from './note-window';
@@ -15,6 +16,39 @@ import type { GoProcess } from '../services/go-process';
  */
 export class WindowManager {
   private noteWindows = new Map<string, BrowserWindow>();
+  private readonly hiddenNotes = new Set<BrowserWindow>();
+  onDesktopVisibilityChanged?: () => void;
+
+  desktopNotesHidden(): boolean {
+    return this.hiddenNotes.size > 0;
+  }
+
+  private publishVisibility(): void {
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send(IPC.DesktopVisibility, this.desktopNotesHidden());
+    }
+    this.onDesktopVisibilityChanged?.();
+  }
+
+  toggleDesktopNotes(): boolean {
+    if (this.desktopNotesHidden()) {
+      for (const win of this.hiddenNotes) {
+        if (!win.isDestroyed() && !win.isVisible() && !win.isMinimized()) win.showInactive();
+      }
+      this.hiddenNotes.clear();
+    } else {
+      for (const win of this.noteWindows.values()) {
+        if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) continue;
+        this.hiddenNotes.add(win);
+        win.hide();
+      }
+    }
+    this.publishVisibility();
+    return this.desktopNotesHidden();
+  }
+
+  private readonly windowsPins = new WeakMap<BrowserWindow, WindowsNotePin>();
+  private readonly pinMenuTimers = new WeakMap<BrowserWindow, NodeJS.Timeout>();
   /** 只保存快捷键新建窗口的初始化快照，领取或关窗即清理，不进入 URL/设置。 */
   private initialNoteContents = new Map<string, string>();
   readonly noteCloseGuard = new NoteCloseGuard();
@@ -49,7 +83,13 @@ export class WindowManager {
 
     const existing = this.noteWindows.get(id);
     if (existing && !existing.isDestroyed()) {
-      if (!restoreInactive) existing.focus();
+      if (!restoreInactive) {
+        if (this.hiddenNotes.delete(existing)) {
+          existing.show();
+          this.publishVisibility();
+        }
+        existing.focus();
+      }
       return id;
     }
 
@@ -133,26 +173,33 @@ export class WindowManager {
     });
     if (!noteId && initialContent?.trim()) this.initialNoteContents.set(id, initialContent);
     this.syncOpenNotes();
-    // 新窗创建/show 可能把其他置顶便签踢出置顶带（见 reassertPinnedNotes）
-    win.once('show', () => this.reassertPinnedNotes());
-    // 置顶自愈补充（Windows）：便签获焦时重断言自身 topmost。第三方软件
-    // （如桌宠 Desktop Mate）会间歇性拦截 z-order 变更（实测 SetWindowPos
-    // 返回成功但 TOPMOST 设不上，持续数秒后自行恢复）——失效是瞬时的，
-    // 失效窗口过去后用户点一下便签即自愈；只重断言自己，顺带把它抬到
-    // 置顶带最前，正好符合点击直觉。重排 siblings 的代价也没有
-    win.on('focus', () => {
-      if (process.platform === 'win32' && !win.isDestroyed() && win.isAlwaysOnTop()) {
-        win.setAlwaysOnTop(true);
-      }
-    });
+    if (process.platform === 'win32') {
+      this.windowsPins.set(win, new WindowsNotePin(win, alwaysOnTop, pinned =>
+        this.goProcess.setNativePin(win.getNativeWindowHandle().readUInt32LE(0), pinned)));
+      // 首次显示和临时隐藏后再显示，都检查置顶层。
+      win.on('show', () => this.reassertPinnedNotes('show'));
+    }
+    if (process.platform === 'linux' && app.commandLine.getSwitchValue('ozone-platform') === 'x11') {
+      win.on('system-context-menu', () => this.watchMenuPin(win, id));
+      win.on('hide', () => this.stopMenuPinWatch(win));
+      win.on('minimize', () => this.stopMenuPinWatch(win));
+      win.once('closed', () => this.stopMenuPinWatch(win));
+    }
     // 几何校正：组成员重开/会话恢复后瞬移归位（非成员 no-op；位置已正确时
     // restack 早退）。instant：启动/重开不该看到便签滑动
     this.groupManager.restackOf(id, undefined, { instant: true });
+    // 单独从管理器唤回一张时，仍隐藏的成员不参与拼框。
+    const refreshRoles = () => this.groupManager.refreshVisibleRoles(id);
+    win.on('show', refreshRoles);
+    win.on('hide', refreshRoles);
+    win.on('minimize', refreshRoles);
+    win.on('restore', refreshRoles);
     // 最小化恢复归位：最小化不收拢（组留空位），恢复时滑回槽位
     win.on('restore', () => this.groupManager.restackOf(id));
     win.on('closed', () => {
       this.noteCloseGuard.remove(senderId);
-      this.noteWindows.delete(id);
+      if (this.hiddenNotes.delete(win)) this.publishVisibility();
+      if (this.noteWindows.get(id) === win) this.noteWindows.delete(id);
       this.initialNoteContents.delete(id);
       // 成组预告残影清理：拖动方中途关窗，目标的高亮要收掉
       const hoverTarget = this.stackHoverTargets.get(id);
@@ -218,34 +265,53 @@ export class WindowManager {
     }
   }
 
+  private stopMenuPinWatch(win: BrowserWindow): void {
+    clearInterval(this.pinMenuTimers.get(win));
+    this.pinMenuTimers.delete(win);
+  }
+
+  // Electron 45 X11 上，窗口管理器改层级可被查询，却不一定触发
+  // always-on-top-changed 或焦点事件。菜单没有关闭通知，只在触发后短时观察。
+  private watchMenuPin(win: BrowserWindow, id: string): void {
+    this.stopMenuPinWatch(win);
+    const before = win.isAlwaysOnTop();
+    const deadline = Date.now() + 30_000;
+    let changed = false;
+    const timer = setInterval(() => {
+      if (win.isDestroyed() || Date.now() > deadline || this.closeRequests.has(id) || this.quitting || this.vaultSwitching) {
+        this.stopMenuPinWatch(win);
+        return;
+      }
+      const pinned = win.isAlwaysOnTop();
+      if (pinned !== before && changed) {
+        this.stopMenuPinWatch(win);
+        // 系统已经完成切换。只同步退组和笔记状态，绝不重新设置窗口层级。
+        if (!pinned) this.groupManager.removeMember(id);
+        win.webContents.send(IPC.NoteMenuPinChanged, pinned);
+      }
+      changed = pinned !== before;
+    }, 200);
+    this.pinMenuTimers.set(win, timer);
+  }
+
   /** 切换便签窗口置顶状态（渲染进程发起，pin 持久化由渲染进程经 API 完成） */
   setNotePin(noteId: string, pinned: boolean): void {
     const win = this.noteWindows.get(noteId);
     if (win && !win.isDestroyed()) {
-      win.setAlwaysOnTop(pinned);
+      this.stopMenuPinWatch(win);
+      const pin = this.windowsPins.get(win);
+      if (pin) pin.set(pinned);
+      else win.setAlwaysOnTop(pinned);
     }
     // 取消置顶 = 自动退组（组是置顶层概念）；removeMember 内存态即时生效，
     // 持久化后台 fire-and-forget
     if (!pinned) this.groupManager.removeMember(noteId);
   }
 
-  /** 置顶自愈（仅 Windows）：RDP 会话重连/解锁、睡眠恢复、显示器变更、
-   *  新窗口创建后，系统可能静默丢失 topmost（RDS z-order 缺陷、Win11 置顶
-   *  堆叠 bug、Electron 多窗互踩 electron#31536），表现为置顶便签沉底且
-   *  点击抬不起来。对全部置顶态便签重断言一次 setAlwaysOnTop(true)——
-   *  Electron→views→HWNDMessageHandler 链路无缓存直发
-   *  SetWindowPos(HWND_TOPMOST)，无需 false→true 翻转（翻转会踩 #31536）。
-   *  代价：便签在置顶带内的相对次序按重断言顺序重排，罕见事件下可接受 */
-  reassertPinnedNotes(): void {
-    if (process.platform !== 'win32') return;
-    let count = 0;
-    for (const win of this.noteWindows.values()) {
-      if (!win.isDestroyed() && win.isAlwaysOnTop()) {
-        win.setAlwaysOnTop(true);
-        count += 1;
-      }
-    }
-    if (count > 0) console.log(`[note] reassert always-on-top: ${count} window(s)`);
+  /** 睡眠恢复、解锁、显示器变化或新窗显示后，按每个窗口的置顶意图修复。 */
+  reassertPinnedNotes(event: 'system' | 'show' = 'system'): void {
+    if (process.platform !== 'win32' || this.quitting || this.vaultSwitching) return;
+    for (const win of this.noteWindows.values()) this.windowsPins.get(win)?.check(event);
   }
 
   /** 便签当前组态（渲染层挂载时主动拉取：关窗保留组成员，重开回归恢复拼框） */
@@ -284,9 +350,9 @@ export class WindowManager {
 
   /** 折叠/展开便签窗口（渲染进程发起，collapsed 持久化由渲染进程经 API 完成）。
    *  几何提交完成后联动所在组 restack：兄弟自动贴上（折叠）/下移让位（展开）。
-   *  折叠额外做起步预告式重排：窗口几何要等 180ms 卷起动画末才提交，等提交
+   *  折叠额外做起步预告式重排：窗口几何要等 160ms 卷起动画末才提交，等提交
    *  兄弟才动会明显慢半拍——起步即按预告高度(64)重排，兄弟滑动(160ms)与
-   *  卷起(180ms)同步收尾；提交后的真实重排兜底（目标一致 animateTo 早退）。
+   *  卷起(160ms)同步收尾；提交后的真实重排兜底（目标一致 animateTo 早退）。
    *  幂等/恢复路径下预告重排目标=现状，同样早退无副作用 */
   setNoteCollapsed(noteId: string, collapsed: boolean): void {
     const win = this.noteWindows.get(noteId);
@@ -334,7 +400,10 @@ export class WindowManager {
    *  frontmatter 原样保留）；标志位在 reloadGroups 重载后复位 */
   closeAllNoteWindows(): void {
     this.vaultSwitching = true;
+    this.hiddenNotes.clear();
+    this.publishVisibility();
     for (const win of this.noteWindows.values()) {
+      this.windowsPins.get(win)?.dispose();
       if (!win.isDestroyed()) win.close();
     }
     this.noteWindows.clear();
@@ -399,7 +468,7 @@ export class WindowManager {
     }
     this.quickCaptureWindow = createQuickCaptureWindow();
     // 速记窗自身是置顶窗，show 时可能踩掉便签的 topmost（见 reassertPinnedNotes）
-    this.quickCaptureWindow.once('show', () => this.reassertPinnedNotes());
+    this.quickCaptureWindow.once('show', () => this.reassertPinnedNotes('show'));
     this.quickCaptureWindow.on('closed', () => {
       this.quickCaptureWindow = null;
     });
@@ -426,7 +495,7 @@ export class WindowManager {
     }
     this.mainWindow = createMainWindow();
     // 主窗口每次从隐藏恢复显示都补一轮置顶断言（见 reassertPinnedNotes）
-    this.mainWindow.on('show', () => this.reassertPinnedNotes());
+    this.mainWindow.on('show', () => this.reassertPinnedNotes('show'));
     // 关闭主窗口 = 隐藏到托盘（保留列表滚动/搜索状态，托盘秒开）；
     // 应用真正退出时（quitting）放行关闭；
     // 托盘关闭（高级设置）时没有「隐藏到托盘」的去处——同样放行真实关闭，
@@ -467,9 +536,9 @@ export class WindowManager {
   /** 笔记数据变更广播：转发到主窗口（驱动列表近实时刷新）和所有便签窗口
    *  （便签据此自检文件是否被外部删除，幽灵窗口自闭，见 NoteView）。
    *  主窗口隐藏时无害丢弃 */
-  broadcastNotesChanged(): void {
+  broadcastNotesChanged(key?: string): void {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send(IPC.NotesChanged);
+      this.mainWindow.webContents.send(IPC.NotesChanged, key);
     }
     for (const win of this.noteWindows.values()) {
       if (!win.isDestroyed()) win.webContents.send(IPC.NotesChanged);

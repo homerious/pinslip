@@ -48,7 +48,9 @@ export function refreshTrayMenu(): void {
   if (!trayRef || !windowManagerRef) return;
   const windowManager = windowManagerRef;
   // 速记项跟随高级设置显示当前键位；off 或非法值（settings.json 手改）只显示名称
-  const qcKey = getAdvanced().quickCaptureShortcut;
+  const { quickCaptureShortcut: qcKey, desktopNotesShortcut } = getAdvanced();
+  const desktopLabel = tMain(windowManager.desktopNotesHidden() ? 'v13.showNotes' : 'v13.hideNotes');
+  const desktopKey = desktopNotesShortcut !== 'off' && GLOBAL_SHORTCUT_LABEL_KEYS[desktopNotesShortcut];
   const qcLabelKey = GLOBAL_SHORTCUT_LABEL_KEYS[qcKey as Exclude<GlobalShortcutKey, 'off'>];
   const quickLabel =
     qcKey !== 'off' && qcLabelKey
@@ -65,6 +67,8 @@ export function refreshTrayMenu(): void {
     },
     { label: quickLabel, click: () => windowManager.showQuickCapture() },
     { type: 'separator' },
+    { label: desktopKey ? desktopLabel + ' (' + tMain(desktopKey) + ')' : desktopLabel,
+      click: () => { windowManager.toggleDesktopNotes(); } },
     { label: tMain('tray.openMain'), click: () => windowManager.showMainWindow() },
     { type: 'separator' },
     { label: tMain('tray.quit'), click: () => app.quit() },

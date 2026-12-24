@@ -77,7 +77,7 @@ export interface SaveNoteInput {
 }
 
 /** 便签在组内的角色：首/中/尾用于 CSS 拼框（圆角/描边/阴影按角色拆）；
- *  solo 是兜底态（组剩 1 人应已解散，正常不会出现） */
+ *  solo 表示当前只显示一个成员，保留组关系但不绘制拼框。 */
 export type GroupRole = 'first' | 'middle' | 'last' | 'solo';
 
 /** 便签的组态；不在组内为 null */
@@ -163,14 +163,15 @@ export interface RuntimeInfo {
   version: string;
 }
 
-/** 全局快捷键预设键位池（速记/空白便签共用，'off' = 不注册）。
+/** 全局快捷键预设键位池（速记、新建、临时隐藏共用，'off' = 不注册）。
  *  main/渲染共用的单一来源：渲染层只能选这些值，main 侧注册前再校验；
- *  两功能选同一键时后注册者失败回滚（Electron 对同应用内重复注册亦返回失败） */
+ *  多个功能选同一键时后注册者失败回滚（Electron 对同应用内重复注册亦返回失败） */
 export type GlobalShortcutKey =
   | 'off'
   | 'ctrl+shift+n'
   | 'ctrl+alt+q'
   | 'ctrl+shift+q'
+  | 'ctrl+alt+h'
   | 'ctrl+alt+n'
   | 'ctrl+shift+alt+n'
   | 'ctrl+alt+insert';
@@ -203,6 +204,8 @@ export interface AdvancedSettings {
   blankNoteClipboard?: boolean;
   /** 速记浮窗全局快捷键（缺省 'ctrl+shift+n' 保持现状）：按下呼出速记浮窗，'off' = 不注册 */
   quickCaptureShortcut?: GlobalShortcutKey;
+  /** 临时隐藏或恢复桌面便签，全局快捷键默认关闭。 */
+  desktopNotesShortcut?: GlobalShortcutKey;
   /** 便签底部工具栏左区（编辑辅助区）按钮顺序：有序 id 列表，缺省 = 现状顺序。
    *  展示上限 8 个是展示约束（渲染层截取），不是存储约束；读写两侧都过
    *  sanitizeToolbarButtons（过滤未知 id/去重/缺项补末尾） */
@@ -265,6 +268,7 @@ export interface ElectronAPI {
   /** 查询当前窗口 DevTools 是否打开（速记窗失焦自动关闭的豁免判定） */
   isDevToolsOpen(): Promise<boolean>;
   setNotePin(noteId: string, pinned: boolean): Promise<void>;
+  onNoteMenuPinChanged(cb: (pinned: boolean) => void): () => void;
   /** 折叠/展开便签窗口（窗口高度压到标题条/恢复记忆尺寸） */
   setNoteCollapsed(noteId: string, collapsed: boolean): Promise<void>;
   listWindows(): Promise<string[]>;
@@ -306,10 +310,13 @@ export interface ElectronAPI {
   getOsDark(): Promise<boolean>;
   /** 订阅 OS 深色模式变更广播（managerTheme='system' 时渲染层即时跟进），返回取消订阅函数 */
   onOsThemeChanged(cb: (osDark: boolean) => void): () => void;
+  desktopNotesHidden(): Promise<boolean>;
+  toggleDesktopNotes(): Promise<boolean>;
+  onDesktopVisibility(cb: (hidden: boolean) => void): () => void;
   /** 通知主进程：笔记数据已变更（保存/删除/速记），用于广播刷新主界面列表 */
-  notifyNotesChanged(): void;
+  notifyNotesChanged(deletedKey?: string): void;
   /** 订阅笔记变更广播（主界面列表近实时刷新），返回取消订阅函数 */
-  onNotesChanged(cb: () => void): () => void;
+  onNotesChanged(cb: (deletedKey?: string) => void): () => void;
   /** 查询便签当前组态（挂载时主动拉取：成员关窗组保留，重开回归恢复拼框） */
   getGroupState(noteId: string): Promise<GroupState | null>;
   /** 成组预告高亮（拖动重叠 ≥50% 时双向点亮，拖开即消），返回取消订阅函数 */

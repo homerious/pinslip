@@ -22,7 +22,7 @@ function createShortcutRebinder(
   let binding = 'off';
   const acceleratorFor = (key: string | undefined): string | null => {
     if (!key || key === 'off') return null;
-    return accelerators[key] ?? null;
+    return Object.hasOwn(accelerators, key) ? accelerators[key] : null;
   };
   return {
     rebind(key: string): void {
@@ -49,17 +49,22 @@ function createShortcutRebinder(
   };
 }
 
-/** 两个 rebinder 在 registerShortcuts 时创建（handler 复用启动时登记的那份） */
+/** 各 rebinder 在 registerShortcuts 时创建（handler 复用启动时登记的那份） */
+let desktopNotesRebinder: ShortcutRebinder | null = null;
 let blankNoteRebinder: ShortcutRebinder | null = null;
 let quickCaptureRebinder: ShortcutRebinder | null = null;
 
-/** set-advanced 联动：按新键位原子重绑（共用池：两功能选同一键时后注册者失败回滚） */
+/** set-advanced 联动：按新键位原子重绑（共用池：多个功能选同一键时后注册者失败回滚） */
 export function rebindBlankNoteShortcut(key: GlobalShortcutKey): void {
   blankNoteRebinder?.rebind(key);
 }
 
 export function rebindQuickCaptureShortcut(key: GlobalShortcutKey): void {
   quickCaptureRebinder?.rebind(key);
+}
+
+export function rebindDesktopNotesShortcut(key: GlobalShortcutKey): void {
+  desktopNotesRebinder?.rebind(key);
 }
 
 /** 注册全局快捷键。 */
@@ -101,11 +106,21 @@ export function registerShortcuts(windowManager: WindowManager): void {
   } catch (err) {
     console.error('[shortcut] blank note shortcut register failed at startup:', err);
   }
+  desktopNotesRebinder = createShortcutRebinder('desktop notes', GLOBAL_SHORTCUT_ACCELERATORS, () => {
+    const key = getAdvanced().desktopNotesShortcut;
+    if (Object.hasOwn(GLOBAL_SHORTCUT_ACCELERATORS, key)) windowManager.toggleDesktopNotes();
+  });
+  try {
+    desktopNotesRebinder.rebind(getAdvanced().desktopNotesShortcut);
+  } catch (err) {
+    console.error('[shortcut] desktop notes shortcut register failed at startup:', err);
+  }
 }
 
-/** 注销全部全局快捷键（退出前调用）。unregisterAll 天然覆盖两个白名单快捷键。 */
+/** 注销全部全局快捷键（退出前调用）。unregisterAll 覆盖全部白名单快捷键。 */
 export function unregisterShortcuts(): void {
   globalShortcut.unregisterAll();
+  desktopNotesRebinder?.reset();
   blankNoteRebinder?.reset();
   quickCaptureRebinder?.reset();
 }

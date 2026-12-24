@@ -27,7 +27,7 @@ async function launch() {
     delete env.ELECTRON_RUN_AS_NODE;
     process.exitCode = await new Promise((resolve, reject) => {
       const child = spawn(desktopRequire('electron'), [__filename], { env, stdio: 'inherit', windowsHide: true });
-      const timer = setTimeout(() => { child.kill(); reject(new Error('Note info tests timed out')); }, 60_000);
+      const timer = setTimeout(() => { child.kill(); reject(new Error('Note info tests timed out')); }, 120_000);
       child.on('error', (error) => { clearTimeout(timer); reject(error); });
       child.on('exit', (code) => { clearTimeout(timer); resolve(code ?? 1); });
     });
@@ -122,6 +122,23 @@ async function run() {
       }
     }
     console.log(`Note info: ${results.length}/${results.length} passed; minimum-size layout passed (Electron ${process.versions.electron})`);
+    for (const [width, height] of [[320,600], [280,400]]) {
+      win.setContentSize(width, height);
+      for (const lang of ['zh-CN', 'en', 'ja', 'ko', 'fr', 'de', 'es']) {
+        for (const page of ['search','undo','restore','history']) {
+          const context = [lang, page, width].join('-');
+          try {
+            await win.webContents.executeJavaScript(`window.checkReleaseView('${lang}', '${page}', ${width})`);
+          } catch (e) { throw new Error(context + ': ' + e.message); }
+          if (process.env.PINSLIP_RC_SHOTS) {
+            await new Promise(resolve => setTimeout(resolve, 120));
+            const image = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+            fs.writeFileSync(path.join(process.env.PINSLIP_RC_SHOTS, context + '.png'), image.toPNG());
+          }
+        }
+      }
+    }
+    console.log('RC layouts: 56/56 passed');
     app.exit(0);
   } catch (error) {
     console.error(error);

@@ -107,6 +107,7 @@ function autostart(platform, packaged = true) {
   const created = []; const openIds = ['one', 'two']; let focusCount = 0;
   const noteWindows = [];
   const { WindowManager } = load('windows/window-manager', {
+    './windows-note-pin': { WindowsNotePin: class {} },
     './note-close-guard': load('windows/note-close-guard', { '../../shared/ipc-channels': {} }),
     '../i18n': {},
     electron: {}, './note-window': { createNoteWindow(options) { created.push(options); const win = {

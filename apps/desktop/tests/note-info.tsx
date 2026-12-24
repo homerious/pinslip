@@ -14,7 +14,7 @@ const wait = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function until(fn: () => unknown) {
   for (let i = 0; i < 100; i++) { if (fn()) return; await wait(); }
-  throw new Error('Timed out waiting for view');
+  throw new Error('Timed out waiting for view ' + fn.toString() + ' at ' + innerWidth + 'x' + innerHeight);
 }
 const baseNote = { id: '12345678aaaaaaaa', title: '同名便签', titleManual: true, content: '正文', folder: '', inbox: false,
   createdAt: '2026-10-20T08:00:00+08:00', updatedAt: '2026-10-26T10:20:30+08:00',
@@ -26,14 +26,18 @@ let runtimeError = false;
 let runtime = { goPort: 17639, platform: 'win32', vaultPath: 'D:\\知识库', isPackaged: false, version: '1.1.0' };
 let sync = { configured: true, enabled: true, lastSyncAt: '2026-10-26T09:00:00+08:00', lastError: '', lastErrorCode: '',
   ahead: 0, behind: 0, conflictedFiles: [], pushIntervalMin: 10, syncOnChange: false };
-const listeners = new Set<() => void>();
+const listeners = new Set<(key?: string) => void>();
+const visibility = new Set<(hidden: boolean) => void>();
+let lastRestore: {key: string; folder?: string} | undefined;
 const opened: string[] = [];
 let rememberLayout = false;
+let vaultWriteFailure = false;
 let layoutFailure = false;
+let desktopShortcut = 'off';
 let noteShortcut = 'off';
 let noteClipboard = false;
 let clipboardFailure = false;
-let copyDefault = 'markdown';
+let copyDefault: string | undefined = 'markdown';
 let copySettingFailure = false;
 let copyWriteFailure = false;
 const copiedTexts: string[] = [];
@@ -41,7 +45,7 @@ const advancedListeners = new Set<(value: any) => void>();
 let menuToolbarOrder: string[] = [];
 const advanced = () => ({ managerTheme: 'light', toolbarButtons: menuToolbarOrder, trayIcon: true, taskbarIcon: true,
   rememberManagerLayout: rememberLayout, blankNoteShortcut: noteShortcut, blankNoteClipboard: noteClipboard,
-  quickCaptureShortcut: 'ctrl+shift+n', copyAllFormat: copyDefault });
+  quickCaptureShortcut: 'ctrl+shift+n', desktopNotesShortcut: desktopShortcut, copyAllFormat: copyDefault });
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async (text: string) => { if (copyWriteFailure) throw new Error('Clipboard unavailable'); copiedTexts.push(text); },
 } });
@@ -54,10 +58,19 @@ let holdSave: Promise<void> | null = null;
 let initialGate: Promise<void> | null = null;
 const closedNotes: Array<{ id: string; discard: boolean }> = [];
 const writes: Array<Record<string, unknown>> = [];
+const menuPinListeners = new Set<(pinned: boolean) => void>();
+const pinCommands: boolean[] = [];
 let resets = 0;
 const layoutChanges: boolean[] = [];
 const requests: Array<{ path: string; method: string }> = [];
 (window as any).api = new Proxy({}, { get: (_, key: string) => {
+  if (key === 'onNoteMenuPinChanged') return (fn: (pinned: boolean) => void) => {
+    menuPinListeners.add(fn);
+    return () => { menuPinListeners.delete(fn); };
+  };
+  if (key === 'setNotePin') return async (_id: string, pinned: boolean) => { pinCommands.push(pinned); };
+  if (key === 'onDesktopVisibility') return (fn: (hidden: boolean) => void) => { visibility.add(fn); return () => visibility.delete(fn); };
+  if (key === 'toggleDesktopNotes') return async () => visibility.forEach(fn => fn(true));
   if (key === 'onNotesChanged') return (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); };
   if (key === 'onAdvancedChanged') return (fn: (value: any) => void) => { advancedListeners.add(fn); return () => advancedListeners.delete(fn); };
   if (key === 'onNoteFlushRequested') return (save: () => Promise<void>, resume: () => void) => {
@@ -67,9 +80,10 @@ const requests: Array<{ path: string; method: string }> = [];
   if (key.startsWith('on')) return () => () => {};
   if (key === 'getRuntimeInfo') return () => runtimeError ? Promise.reject(new Error('IPC unavailable')) : Promise.resolve(runtime);
   if (key === 'getAdvanced') return async () => advanced();
-  if (key === 'setAdvanced') return async (patch: { rememberManagerLayout?: boolean; blankNoteShortcut?: string; blankNoteClipboard?: boolean; copyAllFormat?: string }) => {
+  if (key === 'setAdvanced') return async (patch: { rememberManagerLayout?: boolean; blankNoteShortcut?: string; desktopNotesShortcut?: string; blankNoteClipboard?: boolean; copyAllFormat?: string }) => {
     if (layoutFailure || clipboardFailure || copySettingFailure) throw new Error('Settings unavailable');
     if (patch.rememberManagerLayout !== undefined) { rememberLayout = patch.rememberManagerLayout; layoutChanges.push(rememberLayout); }
+    if (patch.desktopNotesShortcut !== undefined) desktopShortcut = patch.desktopNotesShortcut;
     if (patch.blankNoteShortcut !== undefined) noteShortcut = patch.blankNoteShortcut;
     if (patch.blankNoteClipboard !== undefined) noteClipboard = patch.blankNoteClipboard;
     if (patch.copyAllFormat !== undefined) copyDefault = patch.copyAllFormat;
@@ -85,6 +99,25 @@ const requests: Array<{ path: string; method: string }> = [];
 } });
 window.fetch = async (url, init) => {
   const path = new URL(String(url)).pathname;
+  if(path.endsWith('/history')) return Response.json([{key:'v1',at:new Date().toISOString()}]);
+  if(path.endsWith('/history/v1')) return Response.json({content:'<b>before</b>\n\n<br />\n\nafter `<br />`'});
+  if(path.endsWith('/history/v1/copy')) return Response.json({...note,id:'copy1'});
+  if (path === '/api/trash/notes') return Response.json([
+    { key: 'legacy.md', id: 'legacy', title: note.title, legacy: true, deletedAt: note.createdAt },
+    { key: 'new.md', id: 'new', title: note.title, folder: note.folder, deletedAt: note.updatedAt },
+  ]);
+  if(path === '/api/trash/restore') {
+    lastRestore = JSON.parse(String(init?.body));
+    requests.push({path,method:'POST'}); return Response.json(note);
+  }
+  if(path === '/api/notes/search'){
+    if(new URL(String(url)).searchParams.has('todo'))return Response.json([note]);
+    const q=new URL(String(url)).searchParams.get('q');
+    if(q==='old') await wait(650);
+    if(q==='error') return new Response('{}',{status:500});
+    const hit = { ...note, snippet: 'Draft / ' + note.folder };
+    return Response.json(q==='old'?[]:[hit,{...hit,id:'second'}]);
+  }
   requests.push({ path, method: init?.method ?? 'GET' });
   if (path.startsWith('/api/notes/') && init?.method === 'PUT') {
     const patch = JSON.parse(String(init.body)); writes.push(patch);
@@ -99,6 +132,7 @@ window.fetch = async (url, init) => {
   }
   if (path === '/api/notes') return new Response(JSON.stringify([note, { ...note, id: '12345678bbbbbbbb' }]));
   if (path === '/api/folders') return new Response(JSON.stringify({ folders: [] }));
+  if (vaultWriteFailure && path === '/api/settings' && init?.method === 'PUT') return new Response('{}', {status:503});
   if (path === '/api/settings') return new Response(JSON.stringify({ trashRetentionDays: 30, mcpEnabled: true }));
   if (path === '/api/trash/stats') return new Response(JSON.stringify({ count: 0, bytes: 0 }));
   if (path.startsWith('/api/notes/')) return new Response(JSON.stringify(noteError ? { error: 'read failed' } : note), { status: noteError || 200 });
@@ -178,6 +212,13 @@ async function refresh() {
     check(toggle.getAttribute('aria-checked') === 'false' && document.body.textContent!.includes(i18n.t('settings.managerLayoutError')), 'IPC failure preserves current state and is visible');
     layoutFailure = false;
   });
+  await test('Vault setting failure keeps original retention, retry saves', async () => {
+    const field = document.querySelector<HTMLSelectElement>('select[aria-label="' + i18n.t('settings.trashAutoClean') + '"]')!;
+    const change = async () => { field.value = '7'; field.dispatchEvent(new Event('change', { bubbles: true })); await wait(); };
+    vaultWriteFailure = true; await change(); vaultWriteFailure = false;
+    check(field.value === '30' && document.body.textContent!.includes(i18n.t('v13.writeFailed')), 'show failure');
+    await change(); check(String(field.value) === '7', 'retry');
+  });
   await test('Clipboard child setting: disabled parent, default off, enable, retain preference, failure rollback', async () => {
     const toggle = document.querySelector<HTMLButtonElement>('[aria-labelledby="note-clipboard-label"]')!;
     const select = document.querySelector<HTMLSelectElement>('[aria-label="' + i18n.t('settings.blankNoteShortcut') + '"]')!;
@@ -193,9 +234,29 @@ async function refresh() {
     check(toggle.getAttribute('aria-checked') === 'true' && document.querySelector('[role="alert"]')?.textContent === i18n.t('settings.blankNoteClipboardError'), 'Failure visible and preference intact');
     clipboardFailure = false; toggle.click(); await wait(); check(!noteClipboard, 'Can retry');
   });
-  await test('Copy all default setting: Markdown legacy default, failure preserves preference and broadcasts plain text', async () => {
+  await test('Hide notes shortcut: opt-in, unavailable choices, error and disable', async () => {
+    const select = document.querySelector<HTMLSelectElement>('[aria-describedby="desktop-shortcut-hint"]')!;
+    const change = async (key: string) => {
+      select.value = key;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await wait();
+    };
+    check(select.value === 'off', 'No binding by default');
+    for (const key of ['ctrl+shift+n', 'ctrl+alt+n']) {
+      check(select.querySelector<HTMLOptionElement>('option[value="' + key + '"]')!.disabled, 'Occupied by another action');
+    }
+    await change('ctrl+alt+h');
+    check(select.value === 'ctrl+alt+h', 'Save selection');
+    layoutFailure = true;
+    await change('ctrl+shift+q');
+    check(select.value === 'ctrl+alt+h' && document.querySelector('[role="alert"]'), 'Registration error');
+    layoutFailure = false;
+    await change('off');
+    check(select.value === 'off' && desktopShortcut === 'off', 'Unregistered');
+  });
+  await test('Copy all default setting: explicit Markdown choice, failure preserves preference and broadcasts plain text', async () => {
     const select = document.querySelector<HTMLSelectElement>('[aria-label="' + i18n.t('copyFormat.defaultLabel') + '"]')!;
-    check(select.value === 'markdown', 'Legacy default is Markdown');
+    check(select.value === 'markdown', 'Explicit Markdown is respected');
     copySettingFailure = true; select.value = 'plain'; select.dispatchEvent(new Event('change', { bubbles: true })); await wait();
     check(select.value === 'markdown' && document.body.textContent!.includes(i18n.t('copyFormat.settingFailed')), 'Failure must preserve old preference');
     copySettingFailure = false; select.value = 'plain'; select.dispatchEvent(new Event('change', { bubbles: true })); await wait();
@@ -230,11 +291,47 @@ async function refresh() {
     copyWriteFailure = false; button.click(); await wait(); check(copiedTexts.length === before + 1, 'Retry succeeds');
     note = { ...baseNote }; copyDefault = 'markdown'; advancedListeners.forEach(fn => fn(advanced())); emit(); await wait();
   });
+  await test('Search focus, stale results, IME, keys, copy and error', async () => {
+    const input=document.querySelector<HTMLInputElement>('.main-view__search input')!;
+    const key=async (key:string,opts:KeyboardEventInit={})=>{
+      input.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key,...opts})); await wait();
+    };
+    const query=async(value:string)=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,value);
+      input.dispatchEvent(new Event('input',{bubbles:true}));await wait(390);
+    };
+    await key('f',{ctrlKey:true}); check(document.activeElement===input,'Search focus');
+    await query('old');await query('new');await wait(350);
+    check(document.querySelectorAll('.search-hit').length===2,'Ignore stale response');
+    const n=opened.length, c=copiedTexts.length;
+    document.querySelector<HTMLButtonElement>('.search-hit button')!.click();await wait();
+    check(copiedTexts.length===c+1 && opened.length===n,'Copy without opening');
+    await key('ArrowDown');await key('Enter',{isComposing:true});check(opened.length===n,'IME');
+    await key('Enter');check(opened.at(-1)==='second','Open selected');
+    await query('error');check(document.body.textContent!.includes(i18n.t('v13.searchFailed')),'Error');
+    await key('Escape');check(!input.value,'Clear search');
+    document.querySelector<HTMLButtonElement>('.main-view__search button')!.click(); await wait();
+    document.querySelector<HTMLInputElement>('.search-filters input')!.click(); await wait(410);
+    check(document.querySelectorAll('.search-hit').length===1,'Filter with no keyword');
+    document.querySelector<HTMLButtonElement>('.search-filters button')!.click();await wait();
+    check(!document.querySelector('.search-hit'),'Clear filters');
+  });
+  await test('Undo uses the deletion broadcast', async () => {
+    listeners.forEach(fn => (fn as (key:string)=>void)('deleted.md'));await wait();
+    document.querySelector<HTMLButtonElement>('.recovery-undo button')!.click();await wait();
+    check(requests.some(r=>r.path==='/api/trash/restore')&&!document.querySelector('.recovery-undo'),'Restored');
+  });
   await test('Saved fields: ID, title, actual directory, server timestamps', async () => {
     await mount();
     check(field('id') === note.id && field('title') === note.title, 'Identity');
     check(field('location') === 'D:\\知识库\\notes', 'Root directory');
     check(field('saved').includes('2026') && field('created').includes('2026'), 'Saved dates');
+  });
+  await test('History preview and independent copy',async () => {
+    document.querySelector<HTMLButtonElement>('.note-history button')!.click();
+    await until(()=>document.querySelector('.note-history pre')?.textContent==='<b>before</b>\n\nafter <br />');
+    document.querySelectorAll<HTMLButtonElement>('.note-history button')[1].click(); await wait();
+    check(opened.at(-1)==='copy1','Open independent copy');
   });
   await test('Broadcast refresh reads nested/inbox location and latest save time', async () => {
     note = { ...note, folder: '工作/项目', updatedAt: '2026-10-26T12:34:56+08:00' }; emit(); await wait(60);
@@ -334,6 +431,23 @@ async function refresh() {
     root.render(<MemoryRouter initialEntries={['/note/' + note.id]}><Routes><Route path="/note/:noteId" element={<NoteView />} /></Routes></MemoryRouter>);
     await until(() => flushHandler && document.querySelector('.ProseMirror'));
   };
+  await test('Window menu updates the pin without echoing a window command or creating an empty note', async () => {
+    const pin = () => document.querySelector<HTMLButtonElement>('.sticky-note__pin')!;
+    await mountNote();
+    menuPinListeners.forEach(fn => fn(false));
+    await until(() => !pin().classList.contains('is-pinned') && writes.length > 0);
+    check(pinCommands.length === 0 && JSON.stringify(writes) === '[{"pin":false}]', 'Single partial save without echo');
+    pin().click();
+    await until(() => writes.length === 2);
+    check(pinCommands.length === 1 && pinCommands[0] && writes[1].pin === true, 'Next pin click sets topmost once');
+    await mountNote(null, true);
+    menuPinListeners.forEach(fn => fn(false));
+    await until(() => !pin().classList.contains('is-pinned'));
+    await flushHandler!();
+    check(writes.length === 0 && pinCommands.length === 1, 'Blank note stays unsaved');
+    await unmount();
+    check(menuPinListeners.size === 0, 'Window menu subscription released');
+  });
   await test('Close flush: untouched saved/blank notes do not write; clipboard prefill saves immediately', async () => {
     await mountNote(); await flushHandler!(); check(writes.length === 0, 'Opening and closing must not normalize/rewrite existing Markdown');
     await mountNote(null, true); await flushHandler!(); check(writes.length === 0, 'Blank new note stays unsaved');
@@ -393,6 +507,31 @@ async function refresh() {
     await until(() => closedNotes.length > 0); await wait(1050);
     check(closedNotes[0].discard === true && writes.length === 0, 'No flush/upsert for deliberately deleted note');
     noteError = 0;
+  });
+  await test('Default plain copy preserves literal markers before and after save', async () => {
+    copyDefault = undefined;
+    await mountNote(null, false, '');
+    const pm = document.querySelector<HTMLElement>('.ProseMirror')!;
+    pm.focus();
+    const data = new DataTransfer();
+    data.setData('text/html', '<ol><li>Start</li><li><p>Fields</p><p>- One</p></li></ol><ul><li>Other</li></ul>');
+    data.setData('text/plain', 'Fields');
+    pm.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    const copy = async () => {
+      await wait();
+      document.querySelector<HTMLButtonElement>('[aria-label="' + i18n.t('note.copyAll') + '"]')!.click();
+      await wait();
+      check(copiedTexts.at(-1) === '1. Start\n2. Fields\n   - One\n• Other', String(copiedTexts.at(-1)));
+    };
+    await copy();
+    check(!writes.length, 'Copy does not save');
+    await flushHandler!();
+    const saved = String(writes.at(-1)?.content);
+    check(saved.includes('\\- One'), 'Disk escape retained');
+    await mountNote(null, false, saved);
+    await copy();
+    copyDefault = 'markdown';
+    await unmount();
   });
   await test('Note Copy all: shared live default, More formats, fresh editor content and no save side effect', async () => {
     await mountNote(null, false, '# Heading\n\n**Body**'); copiedTexts.length = 0;
@@ -539,4 +678,81 @@ async function refresh() {
   const items = document.querySelector('.sticky-note__menu--more')!.textContent!;
   check(items.includes(i18n.t('note.exportCopy')) && items.includes(i18n.t('note.exportSave')), 'Both export actions remain in More');
   menuToolbarOrder = [];
+};
+
+(window as any).checkReleaseView = async (lang: string, page: string, width: number) => {
+  await unmount();
+  await until(() => Math.abs(innerWidth - width) <= 1);
+  await i18n.changeLanguage(lang);
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+  function accessible(el: HTMLElement) {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    check(r.left >= -0.5 && r.right <= innerWidth + 0.5 && r.width > 0 && r.height > 0 &&
+      el.contains(hit) && el.scrollWidth <= el.clientWidth + 1,
+      'Clipped/obstructed ' + el.className + ' ' + el.textContent?.slice(0,30) + ' ' +
+      JSON.stringify([r.x,r.y,r.width,el.clientWidth,el.scrollWidth,hit?.className]));
+  }
+  note = {...baseNote, title: 'Draft 2027 · ' + 'Project'.repeat(8), folder: 'Work/' + 'Review'.repeat(9)};
+  if (page === 'history') {
+    await mount();
+    button('.note-history button').click();
+    await until(() => document.querySelector('.note-history pre')?.textContent);
+    button('.note-history button:last-child').click();
+    await wait();
+    const history = document.querySelector<HTMLElement>('.note-history')!;
+    history.scrollIntoView({block:'center'});
+    check(history.scrollWidth <= history.clientWidth + 1, 'History overflows');
+    for (const b of history.querySelectorAll<HTMLElement>('button,select')) {
+      b.scrollIntoView({block:'nearest'}); accessible(b);
+    }
+    check(button('.note-history button:last-child').textContent===i18n.t('v13.confirmClear'), 'Clear confirmation');
+    return;
+  }
+  root.render(<MainView />);
+  await until(() => button('.note-list__copy-all'));
+  if (page === 'search') {
+    const eye = button('.desktop-visibility');
+    accessible(eye);
+    check(eye.title===i18n.t('v13.hideNotes'),'Hide label');
+    eye.click(); await wait();
+    check(eye.title===i18n.t('v13.showNotes'),'Show label');
+    const filter = button('.main-view__search button');
+    accessible(filter); filter.click(); await wait();
+    const input=document.querySelector<HTMLInputElement>('.main-view__search input')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'Draft');
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    await until(() => document.querySelectorAll('.search-hit').length===2);
+    for (const b of document.querySelectorAll<HTMLElement>('.search-filters button,.search-filters input,.search-hit button')) accessible(b);
+    const ids=Array.from(document.querySelectorAll('.search-hit .note-list__meta'), e=>e.textContent);
+    check(ids[0]!==ids[1],'Distinct saved IDs');
+    const copy = button('.search-hit button'), n=copiedTexts.length;
+    check(copy.title===i18n.t('v13.copySaved'),'Saved copy label'); copy.click();
+    await until(()=>copiedTexts.length===n+1);
+    return;
+  }
+  listeners.forEach(fn=>fn('new.md')); await wait();
+  const undo=button('.recovery-undo button'); accessible(undo);
+  accessible(button('.recovery-undo__dismiss'));
+  check(document.querySelector('.recovery-undo span')?.textContent===i18n.t('v13.removed'), 'Deletion status');
+  if (page === 'undo') {
+    check(undo.closest('.recovery-undo')!.scrollWidth <= undo.closest('.recovery-undo')!.clientWidth + 1, 'Deletion banner fits');
+    return;
+  }
+  lastRestore=undefined;
+  undo.click(); await until(()=>lastRestore?.key==='new.md');
+  button('[title="' + i18n.t('header.settings') + '"]').click();
+  await until(()=>button('.settings-panel__btn[aria-expanded]'));
+  const toggle=Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-panel__btn')).find(b=>b.textContent===i18n.t('v13.deleted'))!;
+  toggle.click();
+  await until(()=>button('.recovery-list button'));
+  await wait(220);
+  const list=document.querySelector<HTMLElement>('.recovery-list')!;
+  list.scrollIntoView({block:'center'});
+  check(list.scrollWidth <= list.clientWidth + 1,'Trash overflows horizontally');
+  for (const b of list.querySelectorAll<HTMLElement>('button')) {
+    b.scrollIntoView({block:'nearest'}); accessible(b);
+  }
+  button('.recovery-list button').click();
+  await until(()=>lastRestore?.key==='legacy.md' && lastRestore.folder==='');
 };

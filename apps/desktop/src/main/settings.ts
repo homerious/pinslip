@@ -24,13 +24,14 @@ interface AppSettings {
 /** 高级设置各字段缺省值（= 简洁模型现状）；新增选项必须在此登记缺省 */
 const ADVANCED_DEFAULTS: ResolvedAdvancedSettings = {
   writingDirection: 'auto',
-  copyAllFormat: 'markdown',
+  copyAllFormat: 'plain',
   rememberManagerLayout: false,
   autoStartHidden: false,
   trayIcon: true,
   taskbarIcon: true,
   notePlacement: 'cascade',
   managerTheme: 'light',
+  desktopNotesShortcut: 'off',
   blankNoteShortcut: 'off',
   blankNoteClipboard: false,
   quickCaptureShortcut: 'ctrl+shift+n',
@@ -118,7 +119,7 @@ export function getAdvanced(): ResolvedAdvancedSettings {
   const merged = { ...ADVANCED_DEFAULTS, ...(load().advanced ?? {}) };
   merged.rememberManagerLayout = merged.rememberManagerLayout === true;
   merged.blankNoteClipboard = merged.blankNoteClipboard === true;
-  merged.copyAllFormat = merged.copyAllFormat === 'plain' ? 'plain' : 'markdown';
+  merged.copyAllFormat = merged.copyAllFormat === 'markdown' ? 'markdown' : 'plain';
   if (merged.writingDirection !== 'ltr' && merged.writingDirection !== 'rtl') merged.writingDirection = 'auto';
   merged.toolbarButtons = sanitizeToolbarButtons(merged.toolbarButtons);
   return merged;
@@ -135,7 +136,10 @@ export function setAdvanced(patch: AdvancedSettings): void {
   load().advanced = { ...(previous ?? {}), ...clean };
   try {
     // 这些设置保存失败必须回报 UI，不能显示已保存却在重启后丢失。
-    persist(patch.blankNoteClipboard !== undefined || patch.copyAllFormat !== undefined || patch.writingDirection !== undefined);
+    persist(
+        patch.blankNoteClipboard !== undefined || patch.copyAllFormat !== undefined || patch.writingDirection !== undefined ||
+        patch.desktopNotesShortcut !== undefined || patch.quickCaptureShortcut !== undefined || patch.blankNoteShortcut !== undefined,
+      );
   } catch (error) {
     load().advanced = previous;
     throw error;

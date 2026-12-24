@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"pinslip/service/internal/storage"
+
 	git "github.com/go-git/go-git/v5"
 )
 
@@ -26,6 +28,65 @@ func commitLegacyFiles(t *testing.T, r *Repo, files map[string]string) {
 	}
 	if err := r.Push(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 两个临时库和一个本地裸仓库。同步删除与恢复，但不能把本机找回所需的文件推到远端。
+func TestRestoreSyncKeepsRecoveryFilesLocal(t *testing.T) {
+	remote, a, b := newBareRemote(t), newVault(t), newVault(t)
+	engine := storage.NewEngine(filepath.Join(a, "notes"), filepath.Join(a, "inbox"), filepath.Join(a, "attachments"))
+	fm := &storage.Frontmatter{ID: "abcdef123456", Title: "sample"}
+	if err := engine.SaveToFolder(fm, "old", "work"); err != nil {
+		t.Fatal(err)
+	}
+	it, _, err := engine.LoadVersioned(fm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Capture(it, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SaveToFolder(fm, "current", "work"); err != nil {
+		t.Fatal(err)
+	}
+	p := "notes/work/" + storage.FileNameFor(fm.ID, fm.Title, fm.CreatedAt)
+	original := readVaultFile(t, a, p)
+	ra, rb := connectVault(t, a, remote), connectVault(t, b, remote)
+	if readVaultFile(t, b, p) != original {
+		t.Fatal("initial sync changed the note")
+	}
+	key, err := engine.TrashWithKey(fm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, ra)
+	syncOnce(t, rb)
+	if _, err := os.Stat(filepath.Join(b, p)); !os.IsNotExist(err) {
+		t.Fatalf("deletion not synced: %v", err)
+	}
+	for _, pattern := range []string{".trash/*.md", ".pinslip/trash-origins/*.json", ".pinslip/history/*/*.json"} {
+		files, err := filepath.Glob(filepath.Join(a, pattern))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("expected one local %s: %v %v", pattern, files, err)
+		}
+		rel, err := filepath.Rel(a, files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := remoteFileContent(t, remote, filepath.ToSlash(rel)); exists {
+			t.Fatalf("uploaded local data: %s", rel)
+		}
+		if _, err := os.Stat(filepath.Join(b, rel)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected recovery data on peer: %s: %v", rel, err)
+		}
+	}
+	if _, err := engine.Restore(key, nil, func(storage.Item) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	syncOnce(t, ra)
+	syncOnce(t, rb)
+	if readVaultFile(t, b, p) != original {
+		t.Fatal("restore changed the synced note")
 	}
 }
 

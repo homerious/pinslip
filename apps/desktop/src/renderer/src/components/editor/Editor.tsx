@@ -488,9 +488,8 @@ const MilkdownEditor = forwardRef<EditorHandle, EditorProps>(function MilkdownEd
           ['image', createImageView] as (typeof views)[number],
         ]);
         // 粘贴图片：上传 vault attachments/ 后插入 image 节点（markdown 存相对路径，前缀深度随文件夹）
-        // Ctrl+C 复制 = 紧凑 markdown：slice 包成文档节点走 remark 序列化（与磁盘落盘同一管线，
-        // 标题/加粗/链接/表格/引用/分割线等语法全保留），再折叠块分隔空行——
-        // 与便签「复制全部」、主界面列表「复制全部」同一口径（toCompactMarkdown）
+        // 选区的 text/plain 优先保留普通文字，结构化选区沿用紧凑 Markdown。
+        // text/html 仍由 ProseMirror 生成，供编辑器间富文本粘贴。
         ctx.update(editorViewOptionsCtx, (options) => ({
           ...options,
           // 关掉拼写检查：代码/命令里的英文词会被拼写检查画满红波浪线
@@ -544,14 +543,21 @@ const MilkdownEditor = forwardRef<EditorHandle, EditorProps>(function MilkdownEd
           clipboardTextSerializer: (slice: ClipboardSliceLike) => {
             try {
               const schema = ctx.get(schemaCtx);
-              const serializer = ctx.get(serializerCtx);
               const doc = schema.topNodeType.create(null, slice.content as never);
               // 单单元格复制（选中单元格内文本/整格）降级为纯文本：
               // 表格骨架 markdown 对复制单号等场景是噪音
               const cellText = singleTableCellText(doc as unknown as PMNodeLike);
               if (cellText !== null) return cellText;
-              // 单独复制地址是为了直接使用；Markdown 转义不能带进资源管理器或浏览器。
               const blocks = doc.content.content;
+              // 普通文字直接读选区，避免 Markdown 序列化为下划线等添加转义。
+              // 限定叶节点类型，确保换行不被吞掉，图片等仍走结构化复制。
+              const plain = blocks.every(block => block.type.name === 'paragraph' &&
+                block.content.content.every(node => !node.marks.length &&
+                  (node.isText || node.type.name === 'hardbreak')));
+              if (plain) {
+                return blocks.map(block => block.textBetween(0, block.content.size, '', '\n')).join('\n');
+              }
+              // 独立地址可能包含自动链接，仍按字面复制。
               const addressOnly = blocks.every(block => {
                 if (block.type.name !== 'paragraph') return false;
                 const address = literalAddress(block.textContent);
@@ -561,7 +567,7 @@ const MilkdownEditor = forwardRef<EditorHandle, EditorProps>(function MilkdownEd
               if (blocks.length && addressOnly) {
                 return blocks.map(block => block.textContent).join('\n');
               }
-              return toCompactMarkdown(serializer(doc));
+              return toCompactMarkdown(ctx.get(serializerCtx)(doc));
             } catch {
               // slice 包不进文档节点（理论不会：PM 复制切片总是块级）——退回纯文本，保证复制不空
               return slice.content.textBetween(0, slice.content.size, '\n');

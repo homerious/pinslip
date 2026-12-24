@@ -16,6 +16,7 @@ export const IPC = {
   WindowDevToolsOpen: 'window:devtools-open',
   /** 切换便签置顶状态，参数 (noteId, pinned) */
   WindowSetPin: 'window:setPin',
+  NoteMenuPinChanged: 'note:menu-pin-changed',
   /** 折叠/展开便签窗口，参数 (noteId, collapsed) */
   NoteSetCollapsed: 'note:set-collapsed',
   /** 列出当前打开的便签窗口 */
@@ -60,6 +61,8 @@ export const IPC = {
   /** OS 深色模式变更广播（主进程→所有窗口）：参数为 shouldUseDarkColors 新值 */
   OsThemeChanged: 'settings:os-theme-changed',
   /** 笔记数据变更（保存/删除/速记）：渲染进程→主进程→主窗口广播 */
+  DesktopVisibility: 'desktop:visibility',
+  DesktopToggle: 'desktop:toggle',
   NotesChanged: 'notes:changed',
   /** 成组预告高亮（主进程→便签渲染层），参数 active: boolean */
   GroupHover: 'group:hover',

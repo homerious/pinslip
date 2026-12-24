@@ -15,10 +15,10 @@ export const notesApi = {
     }),
 
   remove: (id: string) =>
-    request<{ status: string }>(`/api/notes/${id}`, { method: 'DELETE' }),
+    request<{ status: string; key: string }>(`/api/notes/${id}`, { method: 'DELETE' }),
 
-  search: (q: string) =>
-    request<SearchHit[]>(`/api/notes/search?q=${encodeURIComponent(q)}`),
+  search: (q: string, filters: Record<string,string> = {}) =>
+    request<SearchHit[]>(`/api/notes/search?${new URLSearchParams({q, ...filters})}`),
 
   /** 速记：写入 inbox */
   quick: (content: string) =>
@@ -66,8 +66,15 @@ export interface TrashStats {
   bytes: number; // 全部文件大小合计
 }
 
-/** 回收区 API：找回入口走 window.api.openTrashFolder（拖回 notes/ 即恢复索引） */
+export interface DeletedNote {
+  key: string; id: string; title: string; folder: string; inbox: boolean; legacy: boolean; deletedAt: string;
+}
+
 export const trashApi = {
+  list: () => request<DeletedNote[]>('/api/trash/notes'),
+  restore: (key: string, folder?: string) => request<Note>('/api/trash/restore', {
+    method: 'POST', body: JSON.stringify({ key, folder }),
+  }),
   stats: () => request<TrashStats>('/api/trash/stats'),
 
   empty: () => request<{ status: string }>('/api/trash/empty', { method: 'POST' }),
@@ -88,9 +95,16 @@ export interface VaultSettings {
 export const settingsApi = {
   get: () => request<VaultSettings>('/api/settings'),
 
-  update: (settings: VaultSettings) =>
+  update: (settings: Partial<VaultSettings>) =>
     request<{ status: string }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
     }),
+};
+
+export const historyApi = {
+  list: (id: string) => request<{key: string; at: string}[]>(`/api/notes/${id}/history`),
+  preview: (id: string, key: string) => request<{content: string}>(`/api/notes/${id}/history/${key}`),
+  copy: (id: string, key: string) => request<Note>(`/api/notes/${id}/history/${key}/copy`, {method: 'POST'}),
+  clear: (id: string) => request<{status: string}>(`/api/notes/${id}/history`, {method: 'DELETE'}),
 };

@@ -80,15 +80,20 @@ func (s *Service) MoveExisting(id, folder, expectedRevision string) (*Note, erro
 }
 
 func (s *Service) DeleteExisting(id, expectedRevision string) error {
+	_, err := s.deleteWithKey(id, expectedRevision)
+	return err
+}
+func (s *Service) deleteWithKey(id, expectedRevision string) (string, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if expectedRevision != "" {
 		if _, err := s.loadForSave(id, expectedRevision); err != nil {
-			return err
+			return "", err
 		}
 	}
-	if err := s.store.TrashNote(id); err != nil {
-		return err
+	key, err := s.store.TrashWithKey(id)
+	if err != nil {
+		return "", err
 	}
-	return s.idx.Delete(id)
+	return key, s.idx.Delete(id)
 }

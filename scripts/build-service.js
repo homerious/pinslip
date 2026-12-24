@@ -25,6 +25,8 @@ function resolveGo() {
 }
 
 const goBin = resolveGo();
+const version = require('../apps/desktop/package.json').version;
+const versionFlags = ['-ldflags', '-X main.buildVersion=' + version];
 console.log(`[build-service] go binary: ${goBin}`);
 
 mkdirSync(path.dirname(binOut), { recursive: true });
@@ -40,7 +42,7 @@ if (process.env.PINSLIP_MAC_UNIVERSAL === '1') {
     ['amd64', x64Out],
   ]) {
     console.log(`[build-service] cross-compiling darwin/${arch}…`);
-    const r = spawnSync(goBin, ['build', '-o', out, './cmd/pinslipd'], {
+    const r = spawnSync(goBin, ['build', ...versionFlags, '-o', out, './cmd/pinslipd'], {
       cwd: serviceDir,
       stdio: 'inherit',
       env: { ...process.env, GOOS: 'darwin', GOARCH: arch, CGO_ENABLED: '0' },
@@ -53,7 +55,7 @@ if (process.env.PINSLIP_MAC_UNIVERSAL === '1') {
   if (lipo.status !== 0) process.exit(lipo.status ?? 1);
   console.log('[build-service] universal pinslipd (arm64+amd64) ok');
 } else {
-  const result = spawnSync(goBin, ['build', '-o', binOut, './cmd/pinslipd'], {
+  const result = spawnSync(goBin, ['build', ...versionFlags, '-o', binOut, './cmd/pinslipd'], {
     cwd: serviceDir,
     stdio: 'inherit',
   });

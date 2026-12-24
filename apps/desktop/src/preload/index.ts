@@ -32,6 +32,11 @@ const api: ElectronAPI = {
   },
   isDevToolsOpen: () => ipcRenderer.invoke(IPC.WindowDevToolsOpen),
   setNotePin: (noteId, pinned) => ipcRenderer.invoke(IPC.WindowSetPin, noteId, pinned),
+  onNoteMenuPinChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, pinned: boolean) => cb(pinned);
+    ipcRenderer.on(IPC.NoteMenuPinChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.NoteMenuPinChanged, listener);
+  },
   setNoteCollapsed: (noteId, collapsed) =>
     ipcRenderer.invoke(IPC.NoteSetCollapsed, noteId, collapsed),
   listWindows: () => ipcRenderer.invoke(IPC.WindowList),
@@ -67,9 +72,16 @@ const api: ElectronAPI = {
     ipcRenderer.on(IPC.OsThemeChanged, listener);
     return () => ipcRenderer.removeListener(IPC.OsThemeChanged, listener);
   },
-  notifyNotesChanged: () => ipcRenderer.send(IPC.NotesChanged),
+  desktopNotesHidden: () => ipcRenderer.invoke(IPC.DesktopVisibility),
+  toggleDesktopNotes: () => ipcRenderer.invoke(IPC.DesktopToggle),
+  onDesktopVisibility: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, hidden: boolean) => cb(hidden);
+    ipcRenderer.on(IPC.DesktopVisibility, listener);
+    return () => ipcRenderer.removeListener(IPC.DesktopVisibility, listener);
+  },
+  notifyNotesChanged: (key) => ipcRenderer.send(IPC.NotesChanged, key),
   onNotesChanged: (cb) => {
-    const listener = (): void => cb();
+    const listener = (_e: Electron.IpcRendererEvent, key?: string): void => cb(key);
     ipcRenderer.on(IPC.NotesChanged, listener);
     return () => ipcRenderer.removeListener(IPC.NotesChanged, listener);
   },

@@ -78,7 +78,7 @@ func (d *DB) Upsert(r Record) error {
 	if _, err := tx.Exec(`INSERT INTO notes_fts
 		(id, title_tok, content_tok, tags_tok, raw_title, raw_content)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		r.ID, tokenize(r.Title), tokenize(r.Content), tokenize(r.Tags),
+		r.ID, indexTokens(r.Title), indexTokens(r.Content), indexTokens(r.Tags),
 		r.Title, r.Content); err != nil {
 		return err
 	}
@@ -121,11 +121,11 @@ func (d *DB) SearchMatching(query string, limit int, matches func(string) bool) 
 		}
 	}
 	// 退化：LIKE 模糊匹配（标题命中排前）
-	like := "%" + strings.ReplaceAll(query, "%", "") + "%"
+	like := "%" + strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(query) + "%"
 	rows, err := d.db.Query(
 		`SELECT id, raw_title, raw_content FROM notes_fts
-		 WHERE raw_title LIKE ? OR raw_content LIKE ?
-		 ORDER BY (raw_title LIKE ?) DESC LIMIT ?`, like, like, like, queryLimit)
+		 WHERE raw_title LIKE ? ESCAPE '\' OR raw_content LIKE ? ESCAPE '\'
+		 ORDER BY (raw_title LIKE ? ESCAPE '\') DESC LIMIT ?`, like, like, like, queryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +143,27 @@ func buildMatchQuery(query string) string {
 		words[i] = `"` + w + `"`
 	}
 	return strings.Join(words, " ")
+}
+
+// indexTokens 只在建库时补单字。每列每字至多补一次，查询仍用二元组。
+func indexTokens(text string) string {
+	tokens := tokenize(text)
+	var extra strings.Builder
+	seen := make(map[rune]bool)
+	for _, term := range strings.Fields(tokens) {
+		chars := []rune(term)
+		if len(chars) != 2 || !isCJK(chars[0]) {
+			continue
+		}
+		for _, ch := range chars {
+			if !seen[ch] {
+				seen[ch] = true
+				extra.WriteByte(' ')
+				extra.WriteRune(ch)
+			}
+		}
+	}
+	return tokens + extra.String()
 }
 
 // tokenize 把文本转为可索引的词序列：
@@ -303,7 +324,7 @@ func (d *DB) Rebuild(records []Record) error {
 		if _, err := tx.Exec(`INSERT INTO notes_fts
 			(id, title_tok, content_tok, tags_tok, raw_title, raw_content)
 			VALUES (?, ?, ?, ?, ?, ?)`,
-			r.ID, tokenize(r.Title), tokenize(r.Content), tokenize(r.Tags),
+			r.ID, indexTokens(r.Title), indexTokens(r.Content), indexTokens(r.Tags),
 			r.Title, r.Content); err != nil {
 			return err
 		}

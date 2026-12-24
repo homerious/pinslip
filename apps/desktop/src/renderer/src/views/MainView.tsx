@@ -3,6 +3,7 @@ import type { DragEvent, MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import PlusIcon from '~icons/ph/plus';
+import XIcon from '~icons/ph/x';
 import TrashIcon from '~icons/ph/trash';
 import TrayIcon from '~icons/ph/tray';
 import AppWindowIcon from '~icons/ph/app-window';
@@ -15,6 +16,9 @@ import FolderOpenIcon from '~icons/ph/folder-open';
 import FolderPlusIcon from '~icons/ph/folder-plus';
 import FolderFillIcon from '~icons/ph/folder-fill';
 import FolderOpenFillIcon from '~icons/ph/folder-open-fill';
+import EyeIcon from '~icons/ph/eye';
+import EyeSlashIcon from '~icons/ph/eye-slash';
+import FunnelIcon from '~icons/ph/funnel';
 import FoldersIcon from '~icons/ph/folders';
 import PencilSimpleIcon from '~icons/ph/pencil-simple';
 import TagIcon from '~icons/ph/tag';
@@ -159,15 +163,31 @@ function WebsiteLink({ page }: { page: WebsitePage }) {
 /** 主窗口视图：笔记列表 + 搜索（管理入口；日常新建走便签 ＋ / 托盘 / 快捷键）。
  *  首次使用先引导选择保险库（便签存储目录，Obsidian 式） */
 export default function MainView() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [stage, setStage] = useState<Stage>('loading');
   const [vaultPath, setVaultPath] = useState('');
   const [notes, setNotes] = useState<NoteMeta[]>([]);
   const [query, setQuery] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [scope, setScope] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [todo, setTodo] = useState(false);
+  const filtered = !!(scope || tagFilter || todo);
+  const clearFilters = () => { setScope(''); setTagFilter(''); setTodo(false); };
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [selected, setSelected] = useState(0);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   /** 与 hits 同源的高亮词快照（搜索返回时记录，避免防抖期内 query 已变、结果未变的错配） */
   const [hitTerms, setHitTerms] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const [desktopHidden, setDesktopHidden] = useState(false);
+  useEffect(() => {
+    let current = true;
+    const off = window.api.onDesktopVisibility(hidden => { current = false; setDesktopHidden(hidden); });
+    void window.api.desktopNotesHidden().then(hidden => { if (current) setDesktopHidden(hidden); });
+    return () => { current = false; off(); };
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isPackaged, setIsPackaged] = useState(false);
   const [version, setVersion] = useState('');
@@ -182,6 +202,19 @@ export default function MainView() {
   /** 界面语言偏好（'system' = 跟随系统；初值取自 i18n 模块的启动解析结果） */
   const [langPref, setLangPref] = useState<LanguagePreference>(getLanguagePreference());
   // 回收区：统计快照 + 保留天数 + 清空两阶段确认态
+  const [undoKey, setUndoKey] = useState('');
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [deleted, setDeleted] = useState<Awaited<ReturnType<typeof trashApi.list>>>([]);
+  const [targetFolder, setTargetFolder] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState(false);
+  useEffect(() => {
+    if (!settingsOpen || !trashOpen) return;
+    let active = true;
+    trashApi.list().then(items => { if (active) setDeleted(items); })
+      .catch(() => { if (active) setRestoreError(true); });
+    return () => { active = false; };
+  }, [settingsOpen, trashOpen, notes]);
   const [trashStats, setTrashStats] = useState<TrashStats | null>(null);
   const [trashRetention, setTrashRetention] = useState(30);
   const [emptyConfirm, setEmptyConfirm] = useState(false);
@@ -238,6 +271,9 @@ export default function MainView() {
   const [blankNoteClipboardBusy, setBlankNoteClipboardBusy] = useState(false);
   const [blankNoteClipboardError, setBlankNoteClipboardError] = useState(false);
   /** 速记全局快捷键（缺省 ctrl+shift+n 保持现状）+ 注册失败提示态（同空白便签模式） */
+  const [desktopNotesShortcut, setDesktopNotesShortcut] = useState<GlobalShortcutKey>('off');
+  const [desktopShortcutBusy, setDesktopShortcutBusy] = useState(false);
+  const [desktopShortcutError, setDesktopShortcutError] = useState(false);
   const [quickCaptureShortcut, setQuickCaptureShortcut] = useState<GlobalShortcutKey>('ctrl+shift+n');
   const [quickCaptureShortcutError, setQuickCaptureShortcutError] = useState(false);
   /** 工具栏按钮自定义顺序（高级设置拖拽排序；缺省 = 现状顺序）。
@@ -263,6 +299,7 @@ export default function MainView() {
   const [folders, setFolders] = useState<string[]>([]);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [moveFailed, setMoveFailed] = useState(false);
   const [moveTarget, setMoveTarget] = useState<NoteMeta | null>(null);
   /** 摘要预览手风琴：当前展开的便签 id（同时只展开一条，会话内瞬态不持久化） */
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -275,7 +312,7 @@ export default function MainView() {
   const [copyFormat, changeCopyFormat] = useCopyFormat();
   const [copyFormatBusy, setCopyFormatBusy] = useState(false);
   const [copyFormatError, setCopyFormatError] = useState(false);
-  const [copyMenu, setCopyMenu] = useState<{ anchor: CopyMenuAnchor; note: NoteMeta } | null>(null);
+  const [copyMenu, setCopyMenu] = useState<{ anchor: CopyMenuAnchor; note: { id: string } } | null>(null);
   const closeCopyMenu = useCallback(() => setCopyMenu(null), []);
   /** 移动弹层的路径筛选 */
   const [moveFilter, setMoveFilter] = useState('');
@@ -460,7 +497,7 @@ export default function MainView() {
           window.api.notifyNotesChanged();
           refresh();
         })
-        .catch(() => {});
+        .catch(() => { setMoveFailed(true); refresh(); });
     },
     [moveTarget, refresh],
   );
@@ -495,13 +532,14 @@ export default function MainView() {
         e.preventDefault();
         setDropTarget(null);
         if (!dragNote || !isValidDrop(target)) return;
+        setMoveFailed(false);
         notesApi
           .move(dragNote.id, target)
           .then(() => {
             window.api.notifyNotesChanged();
             refresh();
           })
-          .catch(() => refresh());
+          .catch(() => { setMoveFailed(true); refresh(); });
         setDragNote(null);
       },
     }),
@@ -569,16 +607,39 @@ export default function MainView() {
     if (stage !== 'ready') return;
     refresh();
     window.addEventListener('focus', refresh);
-    const offNotesChanged = window.api.onNotesChanged(refresh);
+    const offNotesChanged = window.api.onNotesChanged(key => {
+      if (key) { setUndoKey(key); setRestoreError(false); }
+      refresh();
+    });
     return () => {
       window.removeEventListener('focus', refresh);
       offNotesChanged();
     };
   }, [stage, refresh]);
 
+  useEffect(() => {
+    const focus = (e: KeyboardEvent) => {
+      if (!settingsOpen && !moveTarget && !e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInput.current?.focus();
+        searchInput.current?.select();
+      }
+    };
+    window.addEventListener('keydown', focus);
+    return () => window.removeEventListener('keydown', focus);
+  }, [settingsOpen, moveTarget]);
+
+  useEffect(() => {
+    if (hits?.length) document.getElementById('hit-' + selected)?.scrollIntoView({block: 'nearest'});
+  }, [hits, selected]);
+
   // 搜索防抖
   useEffect(() => {
-    if (!query.trim()) {
+    let active = true;
+    setSelected(0);
+    setHits(null);
+    setSearchFailed(false);
+    if (!query.trim() && !filtered) {
       setHits(null);
       setHitTerms([]);
       return;
@@ -586,18 +647,24 @@ export default function MainView() {
     const timer = setTimeout(() => {
       const q = query.trim();
       notesApi
-        .search(q)
+        .search(q, {
+          ...(scope === 'inbox' ? {inbox: 'true'} : scope ? {folder: scope.slice(1)} : {}),
+          ...(tagFilter ? {tag: tagFilter} : {}),
+          ...(todo ? {todo: 'true'} : {})
+        })
         .then((h) => {
+          if (!active) return;
           setHits(h);
           setHitTerms(q.split(/\s+/).filter(Boolean));
         })
-        .catch(() => setHits([]));
+        .catch(() => { if (active) { setHits([]); setSearchFailed(true); } });
     }, 300);
-    return () => clearTimeout(timer);
-  }, [query]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query, scope, tagFilter, todo, notes]);
 
   // 移动弹层开关时清空路径筛选（每次打开回到全量列表）
   useEffect(() => {
+    setMoveFailed(false);
     setMoveFilter('');
   }, [moveTarget]);
 
@@ -616,6 +683,7 @@ export default function MainView() {
         setBlankNoteShortcut(a.blankNoteShortcut);
         setBlankNoteClipboard(a.blankNoteClipboard);
         setQuickCaptureShortcut(a.quickCaptureShortcut);
+        setDesktopNotesShortcut(a.desktopNotesShortcut);
         setToolbarButtons(sanitizeToolbarButtons(a.toolbarButtons));
       })
       .catch(() => {});
@@ -626,6 +694,8 @@ export default function MainView() {
     setRememberManagerLayout(a.rememberManagerLayout);
     setBlankNoteShortcut(a.blankNoteShortcut);
     setBlankNoteClipboard(a.blankNoteClipboard);
+    setQuickCaptureShortcut(a.quickCaptureShortcut);
+    setDesktopNotesShortcut(a.desktopNotesShortcut);
   }), []);
 
   // OS 深色模式事实：挂载读取一次 + 订阅 main 的 nativeTheme 变更广播。
@@ -657,6 +727,7 @@ export default function MainView() {
         setBlankNoteShortcut(a.blankNoteShortcut);
         setBlankNoteClipboard(a.blankNoteClipboard);
         setQuickCaptureShortcut(a.quickCaptureShortcut);
+        setDesktopNotesShortcut(a.desktopNotesShortcut);
         setToolbarButtons(sanitizeToolbarButtons(a.toolbarButtons));
       })
       .catch(() => {});
@@ -729,6 +800,20 @@ export default function MainView() {
     return () => clearTimeout(timer);
   }, [emptyConfirm]);
 
+  async function restoreDeleted(key: string, folder?: string) {
+    setRestoring(true);
+    setRestoreError(false);
+    try {
+      await trashApi.restore(key, folder);
+      setUndoKey(prev => prev === key ? '' : prev);
+      setDeleted(prev => prev.filter(item => item.key !== key));
+      window.api.notifyNotesChanged();
+      refresh();
+      void trashApi.stats().then(setTrashStats).catch(() => setTrashStats(null));
+    } catch { setRestoreError(true); }
+    finally { setRestoring(false); }
+  }
+
   const emptyTrash = useCallback(() => {
     if (!emptyConfirm) {
       setEmptyConfirm(true);
@@ -737,58 +822,34 @@ export default function MainView() {
     setEmptyConfirm(false);
     trashApi
       .empty()
-      .then(() => trashApi.stats())
+      .then(() => { setUndoKey(''); setDeleted([]); return trashApi.stats(); })
       .then(setTrashStats)
       .catch(() => {});
   }, [emptyConfirm]);
 
-  // 修改回收区保留天数：即选即存（vault 的 .pinslip/settings.json）
-  const changeTrashRetention = useCallback((days: number) => {
-    setTrashRetention(days);
-    settingsApi.update({ trashRetentionDays: days }).catch(() => {});
-  }, []);
-
-  // MCP 总开关：乐观切换，失败回滚。
-  // PUT 必须带上 trashRetentionDays 现值——Go 侧是整体写入（只发 mcpEnabled
-  // 会把回收区天数抹成 0）；反向同理（changeTrashRetention 不带 mcpEnabled 时
-  // Go 侧保留现值，不会互相覆盖）
-  const toggleMcp = useCallback(() => {
-    const next = !mcpEnabled;
-    setMcpEnabled(next);
-    settingsApi
-      .update({ trashRetentionDays: trashRetention, mcpEnabled: next })
-      .catch(() => setMcpEnabled(!next));
-  }, [mcpEnabled, trashRetention]);
-
-  // 速记设置：落点模式 / 剪贴板带入。PUT 四字段全带（Go 侧整体写入，
-  // trashRetentionDays 缺了会被抹成 0；其余字段虽有 nil 合并兜底，统一全带最稳）
-  const changeQuickMode = useCallback(
-    (mode: 'note' | 'daily') => {
-      setQuickMode(mode);
-      settingsApi
-        .update({
-          trashRetentionDays: trashRetention,
-          mcpEnabled,
-          quickCaptureMode: mode,
-          quickCaptureClipboard: quickClipboard,
-        })
-        .catch(() => setQuickMode(quickMode));
-    },
-    [trashRetention, mcpEnabled, quickClipboard, quickMode],
-  );
-
-  const toggleQuickClipboard = useCallback(() => {
-    const next = !quickClipboard;
-    setQuickClipboard(next);
-    settingsApi
-      .update({
-        trashRetentionDays: trashRetention,
-        mcpEnabled,
-        quickCaptureMode: quickMode,
-        quickCaptureClipboard: next,
-      })
-      .catch(() => setQuickClipboard(!next));
-  }, [trashRetention, mcpEnabled, quickMode, quickClipboard]);
+  // 只在服务确认后更新控件，失败保持原值。
+  const [savingVault, setSavingVault] = useState(false);
+  const [vaultFailure, setVaultFailure] = useState('');
+  async function updateVault(field: string, patch: Parameters<typeof settingsApi.update>[0], apply: () => void) {
+    if (savingVault) return;
+    setSavingVault(true);
+    setVaultFailure('');
+    try {
+      await settingsApi.update(patch);
+      apply();
+    } catch {
+      setVaultFailure(field);
+    } finally {
+      setSavingVault(false);
+    }
+  }
+  const changeTrashRetention = (days: number) =>
+    updateVault('trash', { trashRetentionDays: days }, () => setTrashRetention(days));
+  const toggleMcp = () => updateVault('mcp', { mcpEnabled: !mcpEnabled }, () => setMcpEnabled(!mcpEnabled));
+  const changeQuickMode = (mode: 'note' | 'daily') =>
+    updateVault('mode', { quickCaptureMode: mode }, () => setQuickMode(mode));
+  const toggleQuickClipboard = () =>
+    updateVault('clip', { quickCaptureClipboard: !quickClipboard }, () => setQuickClipboard(!quickClipboard));
 
   // 托盘图标开关（高级设置）：乐观切换，失败回滚；主进程 set 时立即销毁/重建托盘
   const toggleTrayIcon = useCallback(() => {
@@ -875,6 +936,19 @@ export default function MainView() {
   };
 
   // 速记快捷键（高级设置）：同空白便签的乐观切换 + 失败回滚提示模式
+  async function changeDesktopShortcut(next: GlobalShortcutKey) {
+    setDesktopShortcutBusy(true);
+    setDesktopShortcutError(false);
+    try {
+      const after = await window.api.setAdvanced({ desktopNotesShortcut: next });
+      setDesktopNotesShortcut(after.desktopNotesShortcut);
+    } catch {
+      setDesktopShortcutError(true);
+    } finally {
+      setDesktopShortcutBusy(false);
+    }
+  }
+
   const changeQuickCaptureShortcut = useCallback(
     (next: GlobalShortcutKey) => {
       const prev = quickCaptureShortcut;
@@ -1193,7 +1267,7 @@ export default function MainView() {
   const createNote = () => window.api.createNote();
 
   /** 列表项「复制全部」：拉取全文，按默认或临时指定格式写剪贴板；✓ 反馈 1.2s。 */
-  const copyAllNote = useCallback((note: NoteMeta, format: CopyAllFormat = copyFormat) => {
+  const copyAllNote = useCallback((note: { id: string }, format: CopyAllFormat = copyFormat) => {
     setCopyMenu(null);
     setCopyErrorId(null);
     notesApi
@@ -1206,10 +1280,37 @@ export default function MainView() {
       .catch(() => { setCopiedId(null); setCopyErrorId(note.id); });
   }, [copyFormat]);
 
+  const copyButton = (note: {id: string}, saved = false) => (
+      <button
+        className="note-list__copy-all"
+        title={copyErrorId === note.id ? t('copyFormat.failed') : copiedId === note.id ? t('note.copied') : saved ? t('v13.copySaved') : t('copyFormat.tip', { format: t('copyFormat.' + copyFormat) })}
+        aria-label={saved ? t('v13.copySaved') : t('note.copyAll')}
+        aria-haspopup="menu"
+        aria-expanded={copyMenu?.note.id === note.id}
+        onContextMenu={(event) => {
+          event.preventDefault(); event.stopPropagation();
+          setCopyMenu({ note, anchor: { element: event.currentTarget, x: event.clientX || undefined, y: event.clientY || undefined } });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault(); event.stopPropagation(); setCopyMenu({ note, anchor: { element: event.currentTarget } });
+          }
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          copyAllNote(note);
+        }}
+      >
+        {copyErrorId === note.id ? <WarningIcon /> : copiedId === note.id ? <CheckIcon /> : <CopyIcon />}
+      </button>
+  );
+
   const removeNote = (id: string) => {
     notesApi
       .remove(id)
-      .then(() => {
+      .then(({ key }) => {
+        setUndoKey(key);
+        setRestoreError(false);
         // 关开窗着的便签窗口：文件已进回收区，窗口留着不仅幽灵存在，
         // 下次自动保存还会把文件写回来（删除失效）
         window.api.closeNote(id, true);
@@ -1372,28 +1473,7 @@ export default function MainView() {
           )}
         </span>
       ) : null}
-      <button
-        className="note-list__copy-all"
-        title={copyErrorId === note.id ? t('copyFormat.failed') : copiedId === note.id ? t('note.copied') : t('copyFormat.tip', { format: t('copyFormat.' + copyFormat) })}
-        aria-label={t('note.copyAll')}
-        aria-haspopup="menu"
-        aria-expanded={copyMenu?.note.id === note.id}
-        onContextMenu={(event) => {
-          event.preventDefault(); event.stopPropagation();
-          setCopyMenu({ note, anchor: { element: event.currentTarget, x: event.clientX || undefined, y: event.clientY || undefined } });
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-            event.preventDefault(); event.stopPropagation(); setCopyMenu({ note, anchor: { element: event.currentTarget } });
-          }
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          copyAllNote(note);
-        }}
-      >
-        {copyErrorId === note.id ? <WarningIcon /> : copiedId === note.id ? <CheckIcon /> : <CopyIcon />}
-      </button>
+      {copyButton(note)}
       <button
         className="note-list__open-note"
         title={t('note.openNote')}
@@ -1488,6 +1568,12 @@ export default function MainView() {
             onClick={createNote}
           >
             <PlusIcon /> {t('header.create')}
+          </button>
+          <button className="main-view__settings desktop-visibility"
+            title={t(desktopHidden ? 'v13.showNotes' : 'v13.hideNotes')}
+            aria-label={t(desktopHidden ? 'v13.showNotes' : 'v13.hideNotes')}
+            aria-pressed={desktopHidden} onClick={() => void window.api.toggleDesktopNotes()}>
+            {desktopHidden ? <EyeIcon /> : <EyeSlashIcon />}
           </button>
           <button
             className="main-view__settings"
@@ -1591,6 +1677,7 @@ export default function MainView() {
                 <span className="settings-panel__label">{t('settings.quickTarget')}</span>
                 <select
                   className="settings-panel__select"
+                  disabled={savingVault}
                   value={quickMode}
                   onChange={(e) => changeQuickMode(e.target.value as 'note' | 'daily')}
                 >
@@ -1598,6 +1685,7 @@ export default function MainView() {
                   <option value="daily">{t('settings.quickTargetDaily')}</option>
                 </select>
               </div>
+              {vaultFailure === 'mode' && <div className="settings-panel__error" role="alert">{t('v13.writeFailed')}</div>}
               <div className="settings-panel__row">
                 <ClipboardIcon className="settings-panel__row-icon" />
                 <span className="settings-panel__label">{t('settings.quickClipboard')}</span>
@@ -1607,11 +1695,13 @@ export default function MainView() {
                   aria-checked={quickClipboard}
                   data-on={quickClipboard}
                   title={t('settings.quickClipboardTip')}
+                  disabled={savingVault}
                   onClick={toggleQuickClipboard}
                 >
                   <span className="settings-toggle__thumb" />
                 </button>
               </div>
+              {vaultFailure === 'clip' && <div className="settings-panel__error" role="alert">{t('v13.writeFailed')}</div>}
               {/* 速记全局快捷键：共用键位池，已被空白便签快捷键占用的键位禁用 */}
               <div className="settings-panel__row">
                 <KeyboardIcon className="settings-panel__row-icon" />
@@ -1622,7 +1712,7 @@ export default function MainView() {
                   onChange={(e) => changeQuickCaptureShortcut(e.target.value as GlobalShortcutKey)}
                 >
                   {GLOBAL_SHORTCUT_KEYS.map((key) => (
-                    <option key={key} value={key} disabled={key === blankNoteShortcut}>
+                    <option key={key} value={key} disabled={key === blankNoteShortcut || key === desktopNotesShortcut}>
                       {t(GLOBAL_SHORTCUT_LABEL_KEYS[key])}
                     </option>
                   ))}
@@ -1687,6 +1777,8 @@ export default function MainView() {
                 <span className="settings-panel__label">{t('settings.trashAutoClean')}</span>
                 <select
                   className="settings-panel__select"
+                  disabled={savingVault}
+                  aria-label={t('settings.trashAutoClean')}
                   value={trashRetention}
                   onChange={(e) => changeTrashRetention(Number(e.target.value))}
                 >
@@ -1696,6 +1788,7 @@ export default function MainView() {
                   <option value={0}>{t('settings.trashNoClean')}</option>
                 </select>
               </div>
+              {vaultFailure === 'trash' && <div className="settings-panel__error" role="alert">{t('v13.writeFailed')}</div>}
               <div className="settings-panel__actions">
                 <button
                   className="settings-panel__btn"
@@ -1711,6 +1804,39 @@ export default function MainView() {
                   {emptyConfirm ? t('settings.emptyTrashConfirm') : t('settings.emptyTrash')}
                 </button>
               </div>
+              <button className="settings-panel__btn recovery-toggle" aria-expanded={trashOpen}
+                onClick={() => { setTrashOpen(!trashOpen); setRestoreError(false); }}>
+                <ArrowCounterClockwiseIcon />{t('v13.deleted')}<CaretDownIcon />
+              </button>
+              {trashOpen && <div className="recovery-list">
+                {deleted.some(it => it.legacy) && (
+                  <label className="recovery-target">
+                    {t('v13.legacyFolder')}
+                    <select value={targetFolder} onChange={e => setTargetFolder(e.target.value)}>
+                      <option value="">{t('folders.rootShort')}</option>
+                      {folders.map(f => <option key={f} value={f}>{f}</option>)}
+                    </select>
+                  </label>
+                )}
+                {deleted.map(it => {
+                  const folder = (it.legacy ? targetFolder : it.inbox ? t('v13.inbox') : it.folder) || t('folders.rootShort');
+                  const title = it.title || it.id;
+                  return (
+                    <div className="recovery-item" key={it.key}>
+                      <div>
+                        <strong title={title}>{title}</strong>
+                        <small title={folder}>{new Date(it.deletedAt).toLocaleString(i18n.language, {
+                          dateStyle: 'short', timeStyle: 'short',
+                        })} · {folder}</small>
+                      </div>
+                      <button className="settings-panel__btn" disabled={restoring} aria-label={t('v13.restore') + ' ' + title}
+                        onClick={() => restoreDeleted(it.key, it.legacy ? targetFolder : undefined)}>{t('v13.restore')}</button>
+                    </div>
+                  );
+                })}
+                {!deleted.length && !restoreError && <p>{t('settings.trashEmpty')}</p>}
+                {restoreError && <p role="alert">{t('v13.restoreFailed')}</p>}
+              </div>}
               <div className="settings-panel__hint">{t('settings.trashHint')}</div>
             </div>
 
@@ -2093,11 +2219,13 @@ export default function MainView() {
                   aria-checked={mcpEnabled}
                   data-on={mcpEnabled}
                   title={mcpEnabled ? t('mcp.turnOff') : t('mcp.turnOn')}
+                  disabled={savingVault}
                   onClick={toggleMcp}
                 >
                   <span className="settings-toggle__thumb" />
                 </button>
               </div>
+              {vaultFailure === 'mcp' && <div className="settings-panel__error" role="alert">{t('v13.writeFailed')}</div>}
               {/* 接入信息：仅开启时展示（关闭后端点不存在，信息无意义） */}
               {mcpEnabled && (
                 <>
@@ -2294,7 +2422,7 @@ export default function MainView() {
                       <option
                         key={key}
                         value={key}
-                        disabled={key === quickCaptureShortcut}
+                        disabled={key === quickCaptureShortcut || key === desktopNotesShortcut}
                       >
                         {t(GLOBAL_SHORTCUT_LABEL_KEYS[key])}
                       </option>
@@ -2329,6 +2457,24 @@ export default function MainView() {
                   </div>
                   {blankNoteClipboardError && <div className="settings-panel__error" role="alert">{t('settings.blankNoteClipboardError')}</div>}
                 </div>
+                <div className="settings-panel__row">
+                  <KeyboardIcon className="settings-panel__row-icon" />
+                  <span className="settings-panel__label">{t('v13.shortcut')}</span>
+                  <select className="settings-panel__select" aria-label={t('v13.shortcut')}
+                    aria-describedby="desktop-shortcut-hint" value={desktopNotesShortcut} disabled={desktopShortcutBusy}
+                    onChange={e => void changeDesktopShortcut(e.target.value as GlobalShortcutKey)}>
+                    <option value="off">{t('settings.shortcutOff')}</option>
+                    {GLOBAL_SHORTCUT_KEYS.map(key => (
+                      <option key={key} value={key} disabled={key === quickCaptureShortcut || key === blankNoteShortcut}>
+                        {t(GLOBAL_SHORTCUT_LABEL_KEYS[key])}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="settings-panel__hint" id="desktop-shortcut-hint">{t('v13.shortcutHint')}</div>
+                {desktopShortcutError && (
+                  <div className="settings-panel__error" role="alert">{t('settings.blankNoteShortcutRegisterFailed')}</div>
+                )}
                 {/* 工具栏按钮排序：指针拖拽换位（便签组同款模式，不用 HTML5 DnD），
                     前 8 位直接显示在便签工具栏，超出位次进 ⋯ 菜单找回；
                     即改即存即生效（主进程广播，便签窗口即时重排） */}
@@ -2386,12 +2532,50 @@ export default function MainView() {
 
       <div className="main-view__search">
         <input
+          ref={searchInput}
+          aria-activedescendant={hits?.length ? 'hit-' + selected : undefined}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Escape') { setQuery(''); clearFilters(); return; }
+            if (!hits?.length) return;
+            if (e.key === 'Enter') openNote(hits[selected].id);
+            else if (e.key === 'ArrowDown') setSelected(i => Math.min(i + 1, hits.length - 1));
+            else if (e.key === 'ArrowUp') setSelected(i => Math.max(i - 1, 0));
+            else return;
+            e.preventDefault();
+          }}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('search.placeholder')}
         />
+        <button aria-expanded={filtersOpen} aria-pressed={filtered} title={t('v13.filter')}
+          aria-label={t('v13.filter')} onClick={() => setFiltersOpen(!filtersOpen)}><FunnelIcon /></button>
       </div>
+      {filtersOpen && <div className="search-filters">
+        <select aria-label={t('v13.anyFolder')} value={scope} onChange={e => setScope(e.target.value)}>
+          <option value="">{t('v13.anyFolder')}</option>
+          <option value="inbox">{t('v13.inbox')}</option>
+          <option value="/">/</option>
+          {folders.map(f => <option key={f} value={'/' + f}>{f}</option>)}
+        </select>
+        <select aria-label={t('v13.anyTag')} value={tagFilter} onChange={e => setTagFilter(e.target.value)}>
+          <option value="">{t('v13.anyTag')}</option>
+          {tagGroups.groups.map(({tag}) => <option key={tag} value={tag}>#{tag}</option>)}
+        </select>
+        <label><input type="checkbox" checked={todo} onChange={e => setTodo(e.target.checked)} /> {t('v13.tasks')}</label>
+        <button onClick={clearFilters}>{t('v13.clear')}</button>
+      </div>}
 
+      {undoKey && !settingsOpen && <div className="recovery-undo" role="status">
+        <span><TrashIcon />{t('v13.removed')}</span>
+        <button className="recovery-undo__action" disabled={restoring} onClick={() => restoreDeleted(undoKey)}>
+          <ArrowCounterClockwiseIcon />{t('v13.undo')}
+        </button>
+        <button className="recovery-undo__dismiss" aria-label={t('note.dismiss')} title={t('note.dismiss')}
+          onClick={() => setUndoKey('')}><XIcon /></button>
+        {restoreError && <small>{t('v13.restoreFailed')}</small>}
+      </div>}
+      {moveFailed && !moveTarget && <button className="main-view__error" onClick={() => setMoveFailed(false)}>{t('v13.moveFailed')} ×</button>}
       {error && <div className="main-view__error">{error}</div>}
 
       {/* 三视图切换：列表 / 文件夹 / 标签 */}
@@ -2511,14 +2695,16 @@ export default function MainView() {
         <section className="main-view__section">
           <h2>{t('search.results', { count: hits.length })}</h2>
           <ul className="note-list">
-            {hits.map((hit) => (
-              <li key={hit.id} onClick={() => openNote(hit.id)}>
+            {hits.map((hit, i) => (
+              <li key={hit.id} id={'hit-' + i} className={'search-hit' + (selected === i ? ' is-current' : '')} onClick={() => openNote(hit.id)}>
                 {/* 标题先做命中锚定窗口截断：长标题里命中词会被 CSS 省略号
                     截掉，窗口化保证命中词落在可视区前部（20 ≈ 一行容量） */}
                 <span className="note-list__title note-list__title--plain">
                   {highlightTerms(windowAroundMatch(hit.title, hitTerms, 20), hitTerms)}
                 </span>
                 <span className="note-list__snippet">{highlightTerms(hit.snippet, hitTerms)}</span>
+                <span className="note-list__meta" title={hit.id}>#{hit.id.slice(-8)} · {notes.find(n => n.id === hit.id)?.inbox ? t('v13.inbox') : notes.find(n => n.id === hit.id)?.folder || '/'}</span>
+                {copyButton(hit, true)}
                 {hit.conflicted && (
                   <span className="note-list__badges">
                     <span className="note-list__conflict" title={t('note.conflictTip')}>
@@ -2529,7 +2715,7 @@ export default function MainView() {
                 )}
               </li>
             ))}
-            {hits.length === 0 && <li className="note-list__empty">{t('search.noResults')}</li>}
+            {hits.length === 0 && <li className="note-list__empty">{searchFailed ? t('v13.searchFailed') : t('search.noResults')}</li>}
           </ul>
         </section>
       ) : view === 'list' ? (
@@ -2603,6 +2789,7 @@ export default function MainView() {
                 }}
               />
             )}
+            {moveFailed && <div role="alert" className="settings-panel__error">{t('v13.moveFailed')}</div>}
             <div className="move-pop__list">
               {(!moveFilter.trim() || t('folders.rootShort').includes(moveFilter.trim())) && (
                 <button className="move-pop__item" onClick={() => moveNoteTo('')}>

@@ -49,11 +49,15 @@ function paste(view: EditorView, text: string, { html = '', plain = false, image
   view.dom.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', keyCode: 16, bubbles: true }));
 }
 
-function copyAllSelected(view: EditorView): string {
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1)));
+function copySelection(view: EditorView, from: number, to: number): DataTransfer {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
   const data = new DataTransfer();
   view.dom.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
-  return data.getData('text/plain');
+  return data;
+}
+
+function copyAllSelected(view: EditorView): string {
+  return copySelection(view, 1, view.state.doc.content.size - 1).getData('text/plain');
 }
 
 async function runPasteTests() {
@@ -126,6 +130,39 @@ async function runPasteTests() {
       check(copyAllSelected(reopened.view) === text, 'Ctrl+C after reopen changed the address');
     });
   }
+  for (const [name, text] of [
+    ['POSIX path', '/etc/__left__'],
+    ['real backslashes', String.raw`/etc/\_\_left__`],
+    ['literal Markdown punctuation', '- [a_b] *x* \\server'],
+  ]) {
+    await test(`literal text selection: ${name}`, async () => {
+      const { view, markdown } = await mount();
+      view.dispatch(view.state.tr.insertText(text));
+      const copied = copyAllSelected(view);
+      check(copied === text, JSON.stringify({ text, copied }));
+      await wait(300);
+      check(toPlainText(markdown()) === text, markdown());
+      const reopened = await mount(markdown());
+      check(copyAllSelected(reopened.view) === text, 'reopened: ' + copyAllSelected(reopened.view));
+    });
+  }
+  await test('partial selection excludes surrounding text and formatting', async () => {
+    const { view } = await mount('**prefix** /etc/\\_\\_left\\_\\_ suffix');
+    const text = '__left__';
+    const from = 1 + view.state.doc.textContent.indexOf(text);
+    check(from > 0, view.state.doc.textContent);
+    const data = copySelection(view, from, from + text.length);
+    check(data.getData('text/plain') === text, data.getData('text/plain'));
+    const html = document.createElement('div');
+    html.innerHTML = data.getData('text/html');
+    check(html.textContent === text, html.innerHTML);
+  });
+  await test('plain selection preserves hard breaks and paragraphs', async () => {
+    const { view } = await mount();
+    paste(view, '', { html: '<p>__one__<br>- two</p><p>__three__</p>' });
+    const copied = copyAllSelected(view);
+    check(copied === '__one__\n- two\n__three__', JSON.stringify(copied));
+  });
   await test('multiple literal addresses preserve lines', async () => {
     const { view, dom, markdown } = await mount();
     const lines = [addresses[0][1], addresses[2][1], addresses[4][1]];

@@ -3,7 +3,7 @@ import type { BrowserWindow, Rectangle } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { GroupState } from '../../shared/types';
 import type { GoProcess } from '../services/go-process';
-import { cardRect, computeEdgeSnap, NOTE_GAP, NOTE_MARGIN } from './snap';
+import { cardRect, computeEdgeSnap, latticeStep, NOTE_GAP, NOTE_MARGIN } from './snap';
 import { getNoteSnapHandle } from './note-window';
 
 /**
@@ -15,7 +15,7 @@ import { getNoteSnapHandle } from './note-window';
  * - 内存态先行（成组/退组立即生效、restack/拼框即时），持久化全部
  *   后台 fire-and-forget，失败只打日志不打断交互
  *
- * 几何纪律（血泪教训，勿破）：restack 只动位置不动尺寸；落位一律经
+ * 几何纪律（血泪教训，勿破）：restack 统一意图宽度并对齐格点；落位一律经
  * SnapHandle.animateTo（复用 applySnap 的格点量化 + ignoreUntil 屏蔽），
  * 禁止另起逐帧 setBounds 动画（DIP↔物理取整漂移会让窗口缓慢变大）。
  */
@@ -36,6 +36,7 @@ interface NoteMetaJson {
 }
 
 export class GroupManager {
+  private vaultGeneration = 0;
   /** groupId → 成员 id 列表（数组顺序即组内叠放顺序） */
   private readonly groups = new Map<string, string[]>();
   /** noteId → groupId（成员反查） */
@@ -136,6 +137,11 @@ export class GroupManager {
       }
       if (changed) await this.persistRegistry();
       for (const id of soloClears) await this.writeFrontmatter(id, '');
+      // 组加载与会话建窗并行，最后就绪的一方补齐布局和成员角色。
+      for (const [gid, members] of this.groups) {
+        this.restack(gid, { instant: true });
+        for (const id of members) this.pushState(id);
+      }
       console.log(`[group] loaded: ${this.groups.size} group(s), ${this.memberOf.size} member(s)`);
     } catch (err) {
       console.error('[group] load failed:', err);
@@ -161,14 +167,22 @@ export class GroupManager {
   getState(noteId: string): GroupState | null {
     const gid = this.memberOf.get(noteId);
     if (!gid) return null;
-    const members = this.groups.get(gid);
-    if (!members || members.length === 0) return null;
+    // 注册表还包括未随会话打开、最小化及暂时隐藏的成员。它们不能贡献框线。
+    const members = this.groups.get(gid)?.filter(id => {
+      const win = this.deps.getWindow(id);
+      return win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+    });
+    if (!members?.includes(noteId)) return null;
     let role: GroupState['role'];
     if (members.length === 1) role = 'solo';
     else if (members[0] === noteId) role = 'first';
     else if (members[members.length - 1] === noteId) role = 'last';
     else role = 'middle';
     return { groupId: gid, role, name: this.names.get(gid) || undefined };
+  }
+
+  refreshVisibleRoles(noteId: string): void {
+    for (const id of this.membersOf(noteId) ?? []) this.pushState(id);
   }
 
   /** 松手成组：内存态先行（注册表 + pushState + restack），持久化后台。
@@ -191,7 +205,6 @@ export class GroupManager {
     for (const id of members) this.memberOf.set(id, groupId);
     console.log(`[group] created ${groupId}: members=${members.join(',')}`);
     for (const id of members) this.pushState(id);
-    this.uniformizeWidth(groupId); // 组宽统一（最宽者为准），拼缝外框右缘无缺口
     this.restack(groupId);
     void Promise.all([
       this.persistRegistry(),
@@ -215,7 +228,6 @@ export class GroupManager {
     console.log(
       `[group] ${noteId} joined ${groupId} after ${afterNoteId}: ${members.length} member(s)`,
     );
-    this.uniformizeWidth(groupId); // 组宽统一（最宽者为准），新成员与整组对齐
     this.restack(groupId);
     for (const id of members) this.pushState(id);
     void Promise.all([this.persistRegistry(), this.writeFrontmatter(noteId, groupId)]).catch(
@@ -288,18 +300,21 @@ export class GroupManager {
   async handleWindowClosed(noteId: string): Promise<void> {
     const gid = this.memberOf.get(noteId);
     if (!gid) return;
-    let noteExists = false;
+    const generation = this.vaultGeneration;
+    // 先拆框、收拢和解散。只有已关窗成员的写回需要等待文件存在性检查。
+    this.removeMember(noteId, { skipFrontmatter: true });
     try {
       const res = await this.api(`/api/notes/${noteId}`);
-      noteExists = res.status !== 404;
-    } catch {
-      // 服务不可达：不回写，保守处理（残留 frontmatter 由启动 reconcile 兜底）
+      if (!res.ok || generation !== this.vaultGeneration || this.memberOf.has(noteId)) return;
+      await this.writeFrontmatter(noteId, '');
+    } catch (err) {
+      console.error('[group] closed member cleanup failed:', err);
     }
-    this.removeMember(noteId, { skipFrontmatter: !noteExists });
   }
 
   /** 清空内存态重新加载（切换保险库）：旧 vault 的组关系对新 vault 无意义 */
   async reload(): Promise<void> {
+    this.vaultGeneration++;
     this.groups.clear();
     this.memberOf.clear();
     this.names.clear();
@@ -307,7 +322,7 @@ export class GroupManager {
   }
 
   /** restack 排版引擎：成员左对齐（对齐到组内卡片最左 x）、竖向头尾相叠、
-   *  间距 NOTE_GAP(2px)；只动位置不动尺寸；落位走 animateTo 格点量化纪律。
+   *  间距至少一个干净格点；落位走 animateTo 格点量化纪律。
    *  无窗口/已销毁/最小化的成员跳过（关窗保留组成员重开回归；最小化不收拢，
    *  恢复时 restackOf 归位）。
    *  opts.heightOverride：预告式重排（折叠动画起步即调用，窗口几何要动画末
@@ -326,12 +341,15 @@ export class GroupManager {
   ): void {
     const members = this.groups.get(groupId);
     if (!members) return;
+    let step = 1;
     const cards: { id: string; card: { x: number; y: number; width: number; height: number } }[] =
       [];
     for (const id of members) {
       const win = this.deps.getWindow(id);
       if (!win || win.isDestroyed() || win.isMinimized()) continue; // 最小化 = 暂时离席
-      const card = cardRect(win.getBounds());
+      const metrics = getNoteSnapHandle(win)?.groupMetrics();
+      const card = cardRect({ ...win.getBounds(), ...metrics });
+      if (metrics) step = Math.max(step, metrics.step);
       if (opts?.heightOverride && id === opts.heightOverride.noteId) {
         card.height = opts.heightOverride.winHeightDip - NOTE_MARGIN * 2; // 预告卡片高
       }
@@ -344,12 +362,30 @@ export class GroupManager {
     // 只校验"与显示器相交"（露 1px 也算可见），混合 DPI 换算/拔屏/位置漂移
     // 都能把保存坐标攒到工作区外；组顶一旦超出顶缘，手柄够不到 = 整组失去
     // 操作入口（2026-07-21 会话恢复事故）。堆叠总高超过屏高时保顶（手柄可见）
-    const totalH =
-      cards.reduce((sum, c) => sum + c.card.height, 0) + NOTE_GAP * (cards.length - 1);
-    const maxW = Math.max(...cards.map((c) => c.card.width));
-    const area = screen.getDisplayNearestPoint({ x: minX, y: startY }).workArea; // DIP，同卡片坐标
-    minX = Math.min(Math.max(minX, area.x), Math.max(area.x, area.x + area.width - maxW));
-    startY = Math.min(Math.max(startY, area.y), Math.max(area.y, area.y + area.height - totalH));
+    // 自校准 K 可能为 1，但窗口所在屏仍会做分数缩放。让整组共用同一 DIP 格点，
+    // 包括宽高与间距，不能逐张舍入已经累加的纵坐标。
+    const display = screen.getDisplayNearestPoint({ x: minX, y: startY });
+    const area = display.workArea;
+    const scale = display.scaleFactor || 1;
+    step = Math.max(step, Math.round(latticeStep(scale) / scale));
+    const align = (v: number) => Math.round(v / step) * step;
+    const gap = Math.max(step, align(NOTE_GAP));
+    const maxW = align(Math.max(...cards.map(c => c.card.width)));
+    for (const { id, card } of cards) {
+      const handle = getNoteSnapHandle(this.deps.getWindow(id)!);
+      const height = align(card.height);
+      if (handle && (card.width !== maxW || card.height !== height)) {
+        // 收起动画开始前只预排兄弟位置，避免提前截短当前窗口。
+        const h = opts?.heightOverride?.noteId === id ? handle.groupMetrics().height : height + NOTE_MARGIN * 2;
+        handle.setSizeDip(maxW + NOTE_MARGIN * 2, h);
+      }
+      card.height = height;
+    }
+    const totalH = cards.reduce((sum, c) => sum + c.card.height, 0) + gap * (cards.length - 1);
+    const clamp = (v: number, lo: number, hi: number) =>
+      Math.max(Math.ceil(lo / step) * step, Math.min(align(v), Math.floor(hi / step) * step));
+    minX = clamp(minX, area.x, area.x + area.width - maxW);
+    startY = clamp(startY, area.y, area.y + area.height - totalH);
     let y = startY;
     for (const { id, card } of cards) {
       // 窗口坐标 = 卡片坐标 - 透明阴影边距；尺寸不动
@@ -366,13 +402,13 @@ export class GroupManager {
         win.setBounds({ x: wx, y: wy, width: b.width, height: b.height });
         console.log(`[group] restack fallback setBounds: ${id} (no snap handle)`);
       }
-      y += card.height + NOTE_GAP;
+      y += card.height + gap;
     }
     console.log(`[group] restacked ${groupId}: ${cards.length}/${members.length} window(s)`);
   }
 
   /** 成员折叠/展开几何提交后/窗口重开/最小化恢复时的组联动：所在组重排，
-   *  兄弟贴上/让位。非组成员 no-op；restack 只动位置，位置不变的成员
+   *  兄弟贴上/让位。非组成员 no-op；restack 统一宽度，位置不变的成员
    *  animateTo 早退，所以全组重排≠全组动——只有高度变化者下游的兄弟会滑动。
    *  winHeightDipOverride：折叠起步时的预告式重排（该成员即将变成的高度）；
    *  opts.instant：会话恢复/重开归位用瞬移（启动时不该看到滑动） */
@@ -385,33 +421,6 @@ export class GroupManager {
         ? { heightOverride: { noteId, winHeightDip: winHeightDipOverride }, instant: opts?.instant }
         : { instant: opts?.instant },
     );
-  }
-
-  /** 组宽统一：取全开窗口成员的最宽卡片宽，其余成员程序化改宽到组宽
-   *  （只增不减——调窄的成员被拉回组宽，内容永不被挤）。与 restack 分工：
-   *  宽度在这里收敛（setSizeDip 格点量化 + 权威尺寸直写），位置在 restack */
-  private uniformizeWidth(groupId: string): void {
-    const members = this.groups.get(groupId);
-    if (!members) return;
-    const wins = members
-      .map((id) => ({ id, win: this.deps.getWindow(id) }))
-      .filter(
-        (e): e is { id: string; win: BrowserWindow } =>
-          !!e.win && !e.win.isDestroyed() && !e.win.isMinimized(), // 最小化离席不动尺寸
-      );
-    if (wins.length < 2) return;
-    const targetCardW = Math.max(...wins.map((e) => cardRect(e.win.getBounds()).width));
-    for (const e of wins) {
-      const b = e.win.getBounds();
-      if (Math.abs(cardRect(b).width - targetCardW) < 1) continue;
-      const handle = getNoteSnapHandle(e.win);
-      if (handle) {
-        handle.setSizeDip(targetCardW + NOTE_MARGIN * 2, b.height);
-      } else {
-        e.win.setBounds({ x: b.x, y: b.y, width: targetCardW + NOTE_MARGIN * 2, height: b.height });
-        console.log(`[group] uniform-width fallback setBounds: ${e.id} (no snap handle)`);
-      }
-    }
   }
 
   /** 成员松手结算（组内几何收敛，snap onReleased 钩子出口 + 缩放结束 IPC）：
@@ -448,7 +457,6 @@ export class GroupManager {
         return;
       }
     }
-    this.uniformizeWidth(gid);
     if (others.length === 0) {
       this.restack(gid); // 其余成员全关窗：锚自己（原地不动）
       return;
@@ -564,23 +572,9 @@ export class GroupManager {
     const bottom = Math.max(...wins.map((w) => w.b.y + w.b.height));
     const union: Rectangle = { x: left, y: top, width: right - left, height: bottom - top };
     const snapped = computeEdgeSnap(union);
-    if (!snapped || (snapped.x === union.x && snapped.y === union.y)) {
-      console.log(`[group] drag end ${s.groupId}: no edge snap`);
-      return;
-    }
-    const offX = snapped.x - union.x;
-    const offY = snapped.y - union.y;
-    console.log(`[group] drag end ${s.groupId}: edge snap offset=(${offX},${offY})`);
-    for (const { id, win, b } of wins) {
-      const handle = getNoteSnapHandle(win);
-      if (handle) {
-        handle.animateTo(b.x + offX, b.y + offY);
-      } else {
-        // 降级：无吸附句柄（理论不会，建窗即挂）直写 bounds，仅打日志
-        win.setBounds({ x: b.x + offX, y: b.y + offY, width: b.width, height: b.height });
-        console.log(`[group] drag-end fallback setBounds: ${id} (no snap handle)`);
-      }
-    }
+    this.restack(s.groupId, {
+      anchorCard: { x: (snapped ?? union).x + NOTE_MARGIN, y: (snapped ?? union).y + NOTE_MARGIN },
+    });
   }
 
   /** 组态推送到便签渲染层（窗口未开/已销毁时静默丢弃——重开回归由挂载拉取兜底） */

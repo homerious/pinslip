@@ -9,7 +9,9 @@ Electron 主进程拉起服务后从 stdout 解析 `PINSLIP_PORT=<port>`（该�
 服务校验回环 Host 和请求来源，并在业务路由前校验 `Authorization: Bearer <token>`。
 桌面会话凭证经受限 IPC 随端口交给可信窗口，业务数据继续使用 HTTP。
 普通网页来源会被拒绝，通配 CORS 已移除。打包版 Electron 的 CORS/PNA 兼容只用于
-桌面业务传输，业务请求仍需凭证。健康检查继续提供应用标识和版本。
+桌面业务传输，业务请求仍需凭证。健康检查、MCP 及发现文件使用桌面产品版本。独立服务使用构建注入版本，未注入时显示 dev。
+
+Windows 桌面端内部置顶回退仅使用 Electron 到随包 pinslipd 的私有 stdin。主进程启动服务时传入 PINSLIP_WINDOW_OWNER_PID 及会话凭证，逐行发送 `pin <HWND>` 或 `unpin <HWND>`，句柄来自对应的便签窗口。Go 核对窗口所属 PID 后按顺序处理，Electron 复查实际状态。不经过 HTTP、MCP 或剪藏接口，不新增渲染进程权限。
 
 剪藏扩展在桌面「浏览器剪藏」设置中生成短时配对码，再到扩展选项页配对。
 扩展凭证授权下表的剪藏操作，可由桌面端撤销。MCP 的本机客户端保留现有
@@ -63,8 +65,8 @@ Electron 主进程拉起服务后从 stdout 解析 `PINSLIP_PORT=<port>`（该�
 
 | 方法 | 路径 | 说明 | 请求体 | 响应 |
 |------|------|------|--------|------|
-| GET | `/health` | 健康检查 | — | `{ "status": "ok", "version": "1.0.1" }` |
-| GET | `/api/health` | 身份握手（浏览器插件探测用） | — | `{ "app": "pinslip", "version": "1.0.1" }` |
+| GET | `/health` | 健康检查 | — | `{ "status": "ok", "version": "1.3.0" }` |
+| GET | `/api/health` | 身份握手（浏览器插件探测用） | — | `{ "app": "pinslip", "version": "1.3.0" }` |
 | POST | `/api/clipper/pairing` | 用桌面凭证生成两分钟内有效的一次性配对码 | — | `{ code, expiresAt }` |
 | DELETE | `/api/clipper/pairing` | 撤销本机所有剪藏授权及未使用的配对码 | — | `{ revoked: true }` |
 | POST | `/api/clipper/connect` | 兑换配对码 | `{ code }` | `{ token }` |
@@ -76,14 +78,20 @@ Electron 主进程拉起服务后从 stdout 解析 `PINSLIP_PORT=<port>`（该�
 | POST | `/api/notes/previews` | 按需批量读取只读预览（最多 8 个唯一 id） | `{ "ids": ["..."], "expanded": false }` | `NotePreview[]`（见下） |
 | GET | `/api/notes/{id}` | 读取单条笔记 | — | `Note`，404 + `NOTE_NOT_FOUND` = 不存在 |
 | PUT | `/api/notes/{id}` | 创建或更新（upsert + 部分更新，id 由客户端生成） | `{ content?, title?, titleManual?, tags?, pin?, source?, color?, collapsed?, zoom?, direction?, group?, folder?, inbox? }` | `Note` |
-| DELETE | `/api/notes/{id}` | 删除笔记：移入回收区（可找回）并清出索引 | — | `{ "status": "ok" }` |
-| GET | `/api/notes/search?q=...&limit=N` | 全文搜索（FTS5，CJK bigram；bm25 列权重 标题10>标签5>正文1；limit <=0 或缺省 = 50） | — | `SearchHit[]` |
+| DELETE | `/api/notes/{id}` | 删除笔记：移入回收区（可找回）并清出索引 | — | `{ "status": "ok", "key": "..." }` |
+| GET | `/api/notes/search?q=...&limit=N` | 可组合 `folder`（精确目录，空值为根）或 `inbox=true`、`tag`、`todo=true`（GFM 未完成任务）。有筛选时 q 可空，先过滤再限量。全文搜索（FTS5，CJK bigram；bm25 列权重 标题10>标签5>正文1；limit <=0 或缺省 = 50） | — | `SearchHit[]` |
 | POST | `/api/notes/quick` | 速记：写入 inbox（落点模式见「速记」节） | `{ "content": "..." }` | `Note` |
 | POST | `/api/notes/{id}/move` | 移动笔记到文件夹（保持文件名，目标自动创建） | `{ "folder": "a/b" }`（"" = 根目录） | `{ "status": "ok" }` |
 | GET | `/api/folders` | 列出 notes/ 下全部子文件夹（递归，字典序） | — | `{ "folders": ["工作", "工作/项目A"] }` |
 | POST | `/api/folders` | 新建（嵌套）文件夹 | `{ "path": "工作/项目A" }` | `{ "status": "ok" }` |
 | POST | `/api/folders/rename` | 重命名文件夹（同级改名，便签随目录走、索引不动） | `{ "path": "工作/项目A", "name": "项目B" }` | `{ "status": "ok" }` |
 | POST | `/api/folders/delete` | 删除文件夹（两种模式，见下） | `{ "path": "工作", "mode": "move" }` | `{ "status": "ok" }` |
+| GET | `/api/notes/{id}/history` | 本机历史，新到旧 | — | `{key,at}[]` |
+| GET | `/api/notes/{id}/history/{key}` | 只读旧正文，校验 ID 与 SHA-256 | — | `{content}` |
+| POST | `/api/notes/{id}/history/{key}/copy` | 以新 ID 恢复至快照位置 | — | `Note` |
+| DELETE | `/api/notes/{id}/history` | 永久清除该便签的本地历史 | — | `{status}` |
+| GET | `/api/trash/notes` | 可找回的单条便签，按删除时间倒序 | — | `{key,id,title,folder,inbox,legacy,deletedAt}[]` |
+| POST | `/api/trash/restore` | 按 key 找回，旧条目必传 folder（根为 ""），冲突 409 保留原件 | `{key,folder?}` | `Note` |
 | GET | `/api/trash/stats` | 回收区占用统计 | — | `{ "count": 2, "bytes": 15360 }` |
 | POST | `/api/trash/empty` | 清空回收区（物理删除 .trash，不进系统回收站） | — | `{ "status": "ok" }` |
 | GET | `/api/settings` | 读取 vault 设置（缺失返回默认值） | — | `Settings`（见「vault 设置」节） |
@@ -132,11 +140,12 @@ Electron 主进程拉起服务后从 stdout 解析 `PINSLIP_PORT=<port>`（该�
 
 ### 回收区约定
 
+- 通过服务改正文前，最多每 5 分钟采样一次旧内容。快照明文在 `.pinslip/history/`，排除 Git，同步拉取和外部写入不采样。单张限 20 份、32 MiB、30 天，启动和采样时清理。删除及清空回收区不清历史，可在便签信息单独清除。快照无法写入时中止该次覆盖，保留原文。
 - 回收区 = `<vault>/.trash/`（与 notes/ 同级）。**所有用户删除入口统一经过回收区**：
   单条便签删除（主界面列表/便签窗口）与文件夹 trash 删除都移到这里，
   物理删除只发生在 清空回收区/自动清理 时。
 - trash 条目命名为 `<删除时刻yyyymmdd-HHMMSS>-<原名>`：文件夹是目录条目，
-  单条便签是 `.md` 文件条目（文件名内含 id，天然防撞名）；时间戳前缀是
+  新单条便签在时间戳和原名间加随机段防止重复删除撞名，原目录记录在 `.pinslip/trash-origins/`，恢复时清除旧组关系；时间戳前缀是
   自动清理判龄的依据。便签附件留在共享 `attachments/` 不动。
 - 找回：把条目从 `.trash/` 拖回 `notes/` 即可，watcher 全量扫描会自动重建索引。
 - 自动清理：服务启动时执行一次，删除超过 `trashRetentionDays` 天的条目；
@@ -272,8 +281,8 @@ token 不出现在任何接口响应与日志中。
   `development` 或 `external`。`update:check`、`update:download`、`update:install` 分别请求检查、下载和安装。
   安装复用便签保存握手，保存失败时保留便签窗口。
 
-- 应用高级设置 `copyAllFormat` 接受 `markdown`（默认）或 `plain`，控制主界面与便签的「复制全部」。
-  缺失或非法磁盘值回退 Markdown，IPC 拒绝非法写入，磁盘写入失败保留旧值并回报错误；通过既有高级设置广播即时同步。
+- 应用高级设置 `copyAllFormat` 接受 `markdown` 或 `plain`（默认），控制主界面与便签的「复制全部」。
+  缺失或非法磁盘值回退纯文本，IPC 拒绝非法写入，磁盘写入失败保留旧值并回报错误；通过既有高级设置广播即时同步。
   右键/更多菜单临时选择不修改偏好，不影响 Ctrl+C，也不改笔记文件。
 
 - 关闭保存握手：渲染层通过 `onNoteFlushRequested(save, resume)` 订阅后报告 `note:save-ready`；

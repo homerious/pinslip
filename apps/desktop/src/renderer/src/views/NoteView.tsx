@@ -148,8 +148,10 @@ export default function NoteView() {
   const [content, setContent] = useState('');
   const [pinned, setPinned] = useState(true); // 新便签默认置顶
   const [collapsed, setCollapsed] = useState(false); // 折叠成标题条（只显示标题栏）
-  /** 折叠/展开的 CSS 高度过渡只在切换瞬间挂（180ms），平时拖拽改尺寸不挂 transition 防滞后 */
+  /** 折叠/展开的 CSS 高度过渡只在切换瞬间挂（160ms），平时拖拽改尺寸不挂 transition 防滞后 */
   const [collapseAnim, setCollapseAnim] = useState(false);
+  const collapseTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(collapseTimer.current), []);
   const [color, setColor] = useState<NoteColor>(() => readLastNoteColor());
   /** 当前新建用色（localStorage 上次用色）：与本便签同色时新建按钮不显示圆点 */
   const [newNoteColor, setNewNoteColor] = useState<NoteColor>(() => readLastNoteColor());
@@ -460,7 +462,10 @@ export default function NoteView() {
         if (alive) setGroupState(s);
       })
       .catch(() => {});
-    const offState = window.api.onGroupState(setGroupState);
+    const offState = window.api.onGroupState(state => {
+      alive = false; // 推送优先于仍在途的初始查询
+      setGroupState(state);
+    });
     const offHover = window.api.onGroupHover(setGroupHover);
     return () => {
       alive = false;
@@ -725,9 +730,9 @@ export default function NoteView() {
           window.api.notifyNotesChanged();
           setFolderPanelOpen(false); // 迁移完成即收面板，避免用户误以为没生效
         })
-        .catch(() => {});
+        .catch(() => setToast(t('v13.moveFailed')));
     },
-    [noteId, folder],
+    [noteId, folder, t],
   );
 
   const handleChange = useCallback((markdown: string) => {
@@ -871,20 +876,21 @@ export default function NoteView() {
       .catch(() => { setCopyError(true); setToast(t('copyFormat.failed')); });
   }, [copyFormat, t]);
 
-  // 置顶切换：窗口行为立即生效（IPC）。
   // 已存在的笔记立即持久化 pin；空白新便签只影响当前窗口，不落盘。
+  const applyPin = useCallback((next: boolean) => {
+    setPinned(next);
+    if (existsRef.current) {
+      void saveNote({ pin: next }).catch(() => setSaveState('error'));
+    }
+  }, [saveNote]);
+  // 系统菜单改变的是已生效的层级，只有点击图钉才向主进程发切换指令。
+  useEffect(() => window.api.onNoteMenuPinChanged(applyPin), [applyPin]);
   const togglePin = useCallback(() => {
-    setPinned((prev) => {
-      const next = !prev;
-      void window.api.setNotePin(noteId, next);
-      if (existsRef.current) {
-        saveNote({ pin: next }).catch(() => {});
-      }
-      return next;
-    });
-  }, [noteId]);
+    void window.api.setNotePin(noteId, !pinned);
+    applyPin(!pinned);
+  }, [noteId, pinned, applyPin]);
 
-  // 折叠/展开：渲染层 CSS transition 做高度动画（is-collapse-anim 挂 180ms），
+  // 折叠/展开：渲染层 CSS transition 做高度动画（is-collapse-anim 挂 160ms），
   // 主进程只在动画首/尾提交一次窗口几何（根治逐帧 setBounds 的 DPI 累积漂移）；
   // collapsed 持久化到笔记数据（重启后渲染折叠 UI），新便签随首次内容保存落盘
   const toggleCollapse = useCallback(() => {
@@ -897,7 +903,8 @@ export default function NoteView() {
       return next;
     });
     setCollapseAnim(true);
-    setTimeout(() => setCollapseAnim(false), COLLAPSE_ANIM_MS);
+    window.clearTimeout(collapseTimer.current);
+    collapseTimer.current = window.setTimeout(() => setCollapseAnim(false), COLLAPSE_ANIM_MS);
     // 折叠时收起所有弹层（底部栏/面板随折叠卸载）
     setPaletteOpen(false);
     setMenuOpen(false);
@@ -949,8 +956,8 @@ export default function NoteView() {
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     try {
       await saveQueueRef.current.idle();
-      if (existsRef.current) await notesApi.remove(noteId);
-      window.api.notifyNotesChanged();
+      const deleted = existsRef.current ? await notesApi.remove(noteId) : undefined;
+      window.api.notifyNotesChanged(deleted?.key);
       await window.api.closeNote(noteId, true);
     } catch { resumeEditing(); setSaveState('error'); }
   }, [confirmDelete, noteId]);
@@ -1251,7 +1258,7 @@ export default function NoteView() {
     paletteOpen || menuOpen || newMenuOpen || tagPanelOpen || folderPanelOpen || groupMenuOpen || titleMenuOpen || exportMenuOpen;
 
   return (
-    <>
+    <div className="sticky-note-shell">
       {/* 组手柄：仅首位成员显示（组 ≥2 人）。卡片外的兄弟节点——组顶边
           中点的居中药丸（移动端抽屉 grabber 模式），按住拖动 = 整组移动
           （松手组包围盒做屏幕边缘吸附）；双击 = 行内改名 */}
@@ -2091,6 +2098,6 @@ export default function NoteView() {
       )}
       {copyMenu && <CopyFormatMenu anchor={copyMenu} onSelect={copyAll} onClose={closeCopyMenu} />}
       </div>
-    </>
+    </div>
   );
 }

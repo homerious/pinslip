@@ -21,7 +21,8 @@ const { IPC } = load('shared/ipc-channels.ts');
 const toolbar = load('shared/toolbar.ts');
 async function main() {
   const bindings = new Map(); const creations = []; const focuses = []; const logs = [];
-  let advanced = { blankNoteShortcut: 'off', blankNoteClipboard: false, quickCaptureShortcut: 'ctrl+shift+n' };
+  let toggles = 0;
+  let advanced = { desktopNotesShortcut: 'off', blankNoteShortcut: 'off', blankNoteClipboard: false, quickCaptureShortcut: 'ctrl+shift+n' };
   let text = ''; let clipboardFailure = false; let reads = 0; let quick = 0;
   const shortcuts = load('main/shortcuts.ts', {
     electron: { clipboard: { async readText() { reads++; if (clipboardFailure) throw new Error('unavailable'); return text; } },
@@ -29,7 +30,7 @@ async function main() {
         unregister: key => bindings.delete(key), unregisterAll: () => bindings.clear() } },
     './settings': { getAdvanced: () => advanced }, '../shared/shortcuts': shared,
   });
-  const manager = { async createNoteWindow(...args) { creations.push(args); return String(creations.length); },
+  const manager = { toggleDesktopNotes() { toggles++; }, async createNoteWindow(...args) { creations.push(args); return String(creations.length); },
     focusNoteWindow(id) { focuses.push(id); }, showQuickCapture() { quick++; } };
   shortcuts.registerShortcuts(manager);
   assert.equal(bindings.size, 1); assert.equal(reads, 0);
@@ -62,7 +63,18 @@ async function main() {
   assert.throws(() => shortcuts.rebindBlankNoteShortcut('ctrl+alt+q'), /register failed/);
   assert.equal(bindings.get(shared.GLOBAL_SHORTCUT_ACCELERATORS['ctrl+alt+n']), fire, 'Occupied binding restores original shortcut');
   await Promise.resolve(); assert.equal(focuses.length, creations.length);
+  advanced.desktopNotesShortcut = 'ctrl+alt+h';
+  shortcuts.rebindDesktopNotesShortcut(advanced.desktopNotesShortcut);
+  const toggle = bindings.get(shared.GLOBAL_SHORTCUT_ACCELERATORS['ctrl+alt+h']);
+  toggle(); toggle(); assert.equal(toggles, 2); assert.equal(reads, previousReads);
+  assert.throws(() => shortcuts.rebindDesktopNotesShortcut('ctrl+shift+n'), /register failed/);
+  assert.equal(bindings.get(shared.GLOBAL_SHORTCUT_ACCELERATORS['ctrl+alt+h']), toggle);
+  shortcuts.rebindDesktopNotesShortcut('off');
+  advanced.desktopNotesShortcut = 'off';
+  toggle(); assert.equal(toggles, 2);
+  assert(!bindings.has(shared.GLOBAL_SHORTCUT_ACCELERATORS['ctrl+alt+h']));
   shortcuts.unregisterShortcuts(); assert.equal(bindings.size, 0);
+  logs.push('Desktop notes: opt-in binding, repeated toggle, conflict rollback and late callback after disable');
   logs.push('Shortcut: default off, hot preference, trigger snapshot, empty/error fallback, disabled parent, focus and quick capture isolation');
 
   let json = '{}'; let failWrite = false;
@@ -70,7 +82,7 @@ async function main() {
     'node:fs': { readFileSync: () => json, writeFileSync: (_, value) => { if (failWrite) throw new Error('disk full'); json = value; } },
     '../shared/toolbar': toolbar });
   assert.equal(settings.getAdvanced().blankNoteClipboard, false);
-  assert.equal(settings.getAdvanced().copyAllFormat, 'markdown');
+  assert.equal(settings.getAdvanced().copyAllFormat, 'plain');
   assert.equal(settings.getAdvanced().writingDirection, 'auto');
   settings.setAdvanced({ writingDirection: 'rtl' });
   failWrite = true; assert.throws(() => settings.setAdvanced({ writingDirection: 'ltr' }), /disk full/);
@@ -84,16 +96,24 @@ async function main() {
   const tampered = load('main/settings.ts', { electron: { app: { getPath: () => '/isolated' } },
     'node:fs': { readFileSync: () => '{"advanced":{"blankNoteClipboard":"true","copyAllFormat":"invalid","writingDirection":"invalid"}}' }, '../shared/toolbar': toolbar });
   assert.equal(tampered.getAdvanced().blankNoteClipboard, false);
-  assert.equal(tampered.getAdvanced().copyAllFormat, 'markdown');
+  assert.equal(tampered.getAdvanced().copyAllFormat, 'plain');
   assert.equal(tampered.getAdvanced().writingDirection, 'auto');
   const handlers = new Map(); const rebinds = []; let failRebind = false;
   const ipc = load('main/ipc/index.ts', { electron: { ipcMain: { handle: (key, cb) => handlers.set(key, cb), on() {} },
     BrowserWindow: { getAllWindows: () => [] } }, '../../shared/ipc-channels': { IPC }, '../../shared/shortcuts': shared,
-    '../settings': settings, '../autostart': {}, '../i18n': {}, '../tray': {}, '../../shared/languages': {},
+    '../settings': settings, '../autostart': {}, '../i18n': {}, '../tray': { refreshTrayMenu() {} }, '../../shared/languages': {},
     '../services/vault-watch': {}, '../updater': {}, '../windows/export-window': {},
-    '../shortcuts': { rebindBlankNoteShortcut: key => { if (failRebind) throw new Error('register failed'); rebinds.push(key); } } });
+    '../shortcuts': { rebindDesktopNotesShortcut: key => rebinds.push(key), rebindBlankNoteShortcut: key => { if (failRebind) throw new Error('register failed'); rebinds.push(key); } } });
   ipc.registerIpcHandlers({ windowManager: { takeInitialNoteContent: id => id }, goProcess: {} });
   const set = handlers.get(IPC.SettingsSetAdvanced);
+  assert.equal(settings.getAdvanced().desktopNotesShortcut, 'off');
+  assert.throws(() => set({}, { desktopNotesShortcut: 'invalid' }), /Invalid desktopNotesShortcut/);
+  set({}, { desktopNotesShortcut: 'ctrl+alt+h' });
+  failWrite = true;
+  assert.throws(() => set({}, { desktopNotesShortcut: 'off' }), /disk full/);
+  assert.equal(rebinds.slice(-2).join(','), 'off,ctrl+alt+h');
+  assert.equal(settings.getAdvanced().desktopNotesShortcut, 'ctrl+alt+h');
+  failWrite = false;
   for (const invalid of ['RTL', '', false, {}, null]) {
     assert.throws(() => set({}, { writingDirection: invalid }), /Invalid writingDirection/);
   }
@@ -119,13 +139,15 @@ async function main() {
   logs.push('Settings and IPC: legacy default, strict boolean, parent validation, retained preference, disk failure rollback, sender-only bootstrap');
 
   const options = []; const windows = []; let wcId = 0;
-  const { WindowManager } = load('main/windows/window-manager.ts', { electron: {},
+  const { WindowManager } = load('main/windows/window-manager.ts', {
+    './windows-note-pin': { WindowsNotePin: class { dispose() {} } },
+    electron: {},
     './note-close-guard': load('main/windows/note-close-guard.ts', { '../../shared/ipc-channels': { IPC } }), '../i18n': {},
     './note-window': { createNoteWindow(opts) {
       options.push(opts); const win = new EventEmitter(); win.webContents = { id: ++wcId };
       win.isDestroyed = () => false; win.focus = () => {}; windows.push(win); return win;
     } }, './quick-capture': {}, './main-window': {},
-    './group-manager': { GroupManager: class { async load() {} restackOf() {} handleWindowClosed() {} } },
+    './group-manager': { GroupManager: class { async load() {} restackOf() {} refreshVisibleRoles() {} handleWindowClosed() {} } },
     '../settings': { getAdvanced: () => ({ notePlacement: 'cascade' }), setOpenNotes() {} }, '../../shared/ipc-channels': { IPC } });
   const wm = new WindowManager({}); wm.fetchPinState = async () => true;
   const first = await wm.createNoteWindow(undefined, undefined, false, 'first');
@@ -140,6 +162,26 @@ async function main() {
   await wm.createNoteWindow(first, undefined, false, 'must not overwrite'); assert.equal(wm.takeInitialNoteContent(1), null);
   assert(options.every(o => !Object.hasOwn(o, 'initialContent')), 'No text in native window route options');
   logs.push('Window lifecycle: distinct snapshots, one-shot consume, foreign sender rejection, close cleanup, blank/existing paths untouched');
+  function visible(win, minimized = false) {
+    win.visible = true;
+    win.isVisible = () => win.visible;
+    win.isMinimized = () => minimized;
+    win.hide = () => { win.visible = false; };
+    win.showInactive = () => { win.visible = true; };
+    win.close = () => win.emit('closed');
+  }
+  windows.forEach((w,i) => visible(w, i === 1));
+  windows[3].visible = false;
+  assert.equal(wm.toggleDesktopNotes(), true);
+  assert(!windows[0].visible && windows[1].visible && !windows[4].visible);
+  windows[4].emit('closed');
+  await wm.createNoteWindow(); visible(windows[5]);
+  assert.equal(wm.toggleDesktopNotes(), false);
+  assert(windows[0].visible && !windows[3].visible && !windows[4].visible && windows[5].visible);
+  wm.toggleDesktopNotes();
+  wm.closeAllNoteWindows();
+  assert.equal(wm.desktopNotesHidden(), false);
+  logs.push('Temporary hiding works without tray and respects visibility, close, creation and vault switch');
   logs.forEach(log => console.log('PASS ' + log));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

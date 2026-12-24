@@ -48,6 +48,7 @@ async function main(){
 
   const windows=[];const openLists=[];const errors=[];
   const {WindowManager}=load('main/windows/window-manager.ts',{
+    './windows-note-pin': { WindowsNotePin: class {} },
     electron:{dialog:{showMessageBox:async()=>{errors.push('save failed');}}},
     './note-close-guard':{NoteCloseGuard},'../i18n':{tMain:key=>key},
     './note-window':{createNoteWindow(){const win=new Window();windows.push(win);return win;}},

@@ -1,3 +1,4 @@
+import { COLLAPSE_ANIM_MS } from '../../shared/anim';
 import { screen } from 'electron';
 import type { BrowserWindow, Rectangle } from 'electron';
 
@@ -32,7 +33,7 @@ const ADJACENT_TOL = 48;
 /** move 事件静默多久视为拖动结束（ms） */
 const APPLY_DELAY = 140;
 /** 吸附动画时长（ms） */
-const ANIM_DURATION = 160;
+const ANIM_DURATION = COLLAPSE_ANIM_MS;
 /** 吸附落位后屏蔽 move 检测的附加时长（ms），防落位事件重复触发 */
 const IGNORE_AFTER_APPLY = 60;
 
@@ -319,6 +320,8 @@ export function latticeStep(k: number): number {
 
 /** attachEdgeSnap 句柄：向窗口管理侧暴露吸附内部锚定的权威物理尺寸 */
 export interface SnapHandle {
+  /** 组排版用权威尺寸，避免将报告尺寸反复写回。 */
+  groupMetrics: () => { width: number; height: number; step: number };
   /** 权威物理尺寸（用户真实缩放/折叠变形时锚定，动画帧不回读）；尚未记录时 null */
   getAuthSize: () => { w: number; h: number } | null;
   /** 程序化几何变更（折叠/展开提交）后直写权威物理尺寸（按干净格点量化），
@@ -405,10 +408,11 @@ export function attachEdgeSnap(
    *  调度对齐 60fps 节拍（setInterval 会累积计时抖动）。 */
   const applySnap = (c: Rectangle): void => {
     const from = win.getBounds();
-    if (from.x === c.x && from.y === c.y) return; // 已在吸附位
     // 新落位取代进行中的动画（restack 会覆盖成员未完成的边缘吸附滑动——
     // 不起 stopAnim 两条 tick 循环在同一窗口上打架）
     stopAnim();
+    // 即时撤销折叠时，上一轮预排可能尚未移动首帧。即使已在目标位也要先停掉它。
+    if (from.x === c.x && from.y === c.y) return;
     // 动画滑到边缘：easeOutCubic（末段减速，手感不撞墙）
     ignoreUntil = Date.now() + ANIM_DURATION + IGNORE_AFTER_APPLY;
     const k = scaleOf();
@@ -564,6 +568,15 @@ export function attachEdgeSnap(
   });
 
   return {
+    groupMetrics: () => {
+      const k = scaleOf();
+      const b = win.getBounds();
+      return {
+        width: authSize ? authSize.w / k : b.width,
+        height: authSize ? authSize.h / k : b.height,
+        step: Math.round(latticeStep(k) / k) || 1,
+      };
+    },
     getAuthSize: () => authSize,
     commitAuthSize: (w, h) => {
       const D = latticeStep(scaleOf());

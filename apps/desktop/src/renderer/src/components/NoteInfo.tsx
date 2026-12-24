@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import XIcon from '~icons/ph/x';
 import ArrowsClockwiseIcon from '~icons/ph/arrows-clockwise';
 import type { Note, RuntimeInfo, SyncStatus } from '@shared/types';
+import NoteHistory from './NoteHistory';
 import { notesApi } from '../api/notes';
 import { syncApi } from '../api/sync';
 import { translateServerError } from '../i18n';
@@ -127,6 +128,7 @@ export default function NoteInfo({ noteId, title, folder, hasSaved, returnFocus,
           <button type="button" className="note-info__refresh" onClick={() => setRefresh((n) => n + 1)}>
             <ArrowsClockwiseIcon />{t('noteInfo.refresh')}
           </button>
+          {saved && <NoteHistory id={noteId} />}
         </div>
       </section>
     </dialog>

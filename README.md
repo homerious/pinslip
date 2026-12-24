@@ -79,14 +79,18 @@ screenshot, and send it to the inbox. Press `Ctrl+Enter` to save and keep the
 window open for the next thought. Give each entry its own note or collect the
 day's captures in one place. You can change the shortcut in settings.
 
-### See something good on the web? Clip it in one click
+### Save an article as Markdown with PinSlip Clipper
 
-Save a selection, a link, the text of an article, or a screenshot of the visible
-page with the Chrome or Firefox extension. Clipped articles become Markdown
-notes with a link back to the source. Just want to jot down a line? Open Quick
-Capture from the extension icon.
-Generate a pairing code in PinSlip's Browser Clipping settings and enter it once
-in the extension. You can revoke access from those settings any time.
+[Chrome Web Store](https://chromewebstore.google.com/detail/pinslip-clipper/figafcclhehdimjjdjncloffemellmfo) · [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/pinslip-clipper/dejjpjfhcoehpfcdiofmjhkiaangkdlm) · [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/pinslip-clipper/)
+
+Right-click a page and choose **Clip article to PinSlip** to save the article
+in your local Inbox with a link to the original. You can also save selected
+text, a link or a screenshot of the visible part of the page. Click the
+extension icon to jot down a quick note.
+
+Keep PinSlip running. Open **Settings → Browser clipper** in the desktop app,
+generate a pairing code and enter it in the extension settings within two
+minutes. You can revoke access from the desktop app at any time.
 
 ### More than one computer? Your notes can follow you
 
@@ -171,7 +175,7 @@ pinslip/
 ├── apps/
 │   ├── desktop/          # Electron + React desktop app (pnpm workspace member)
 │   ├── service/          # Go local service (standalone go.mod, MCP server built in)
-│   └── extension/        # Browser extension (Chrome / Firefox)
+│   └── extension/        # Browser extension (Chrome / Edge / Firefox)
 ├── docs/                 # Docs (user guide / CHANGELOG / API contract)
 ├── skills/               # The pinslip skill that teaches AI agents to use MCP
 ├── scripts/              # Orchestration scripts (dev / build-service)

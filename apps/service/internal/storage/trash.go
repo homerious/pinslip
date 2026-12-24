@@ -47,8 +47,12 @@ func (e *Engine) TrashStats() (count int, bytes int64, err error) {
 
 // EmptyTrash 清空回收区（整个目录移除；下次 trash 删除时 DeleteFolder 会重建）。
 func (e *Engine) EmptyTrash() error {
+
 	if err := os.RemoveAll(e.trashDir()); err != nil {
 		return err
+	}
+	if dir, err := e.localDir("trash-origins"); err == nil {
+		return os.RemoveAll(dir)
 	}
 	return nil
 }
@@ -57,16 +61,8 @@ func (e *Engine) EmptyTrash() error {
 // notes/ 与 inbox/ 下的笔记都适用；文件名内含 id，天然防撞名。
 // 附件留在共享的 attachments/ 不动（与文件夹 trash 一致）。
 func (e *Engine) TrashNote(id string) error {
-	p, _, err := e.Locate(id)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(e.trashDir(), 0o755); err != nil {
-		return err
-	}
-	dst := filepath.Join(e.trashDir(),
-		time.Now().Format(trashNameLayout)+"-"+filepath.Base(p))
-	return os.Rename(p, dst)
+	_, err := e.TrashWithKey(id)
+	return err
 }
 
 // CleanTrash 清理回收区中超过 retentionDays 天的顶层条目，返回清理数。
@@ -75,6 +71,9 @@ func (e *Engine) TrashNote(id string) error {
 func (e *Engine) CleanTrash(retentionDays int) (int, error) {
 	if retentionDays <= 0 {
 		return 0, nil
+	}
+	if err := checkDirectoryOrMissing(e.trashDir()); err != nil {
+		return 0, err
 	}
 	entries, err := os.ReadDir(e.trashDir())
 	if os.IsNotExist(err) {
@@ -94,6 +93,7 @@ func (e *Engine) CleanTrash(retentionDays int) (int, error) {
 			if err := os.RemoveAll(filepath.Join(e.trashDir(), entry.Name())); err != nil {
 				return removed, err
 			}
+			e.removeOrigin(entry.Name())
 			removed++
 		}
 	}

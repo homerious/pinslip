@@ -85,6 +85,12 @@ func (s *Service) save(id string, in SaveInput, expectedRevision string) (*Note,
 		content = *in.Content
 	}
 
+	// 在修改原 frontmatter 之前采样，忽略 Markdown 文件自带的末尾换行。
+	if !isNew && strings.TrimSuffix(oldBody, "\n") != strings.TrimSuffix(content, "\n") {
+		if err := s.store.Capture(item, now); err != nil {
+			return nil, err
+		}
+	}
 	if in.TitleManual != nil {
 		fm.TitleManual = *in.TitleManual
 		if !fm.TitleManual {
@@ -276,11 +282,15 @@ func (s *Service) TrashStats() (int, int64, error) {
 
 // EmptyTrash 清空回收区。其中便签在 DeleteFolder trash 模式时已清出索引，无需再动。
 func (s *Service) EmptyTrash() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	return s.store.EmptyTrash()
 }
 
 // AutoCleanTrash 按 vault 设置清理回收区超期条目（服务启动时调用），返回清理数。
 func (s *Service) AutoCleanTrash() (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	return s.store.CleanTrash(s.store.LoadSettings().TrashRetentionDays)
 }
 
@@ -507,4 +517,17 @@ func toMeta(fm *storage.Frontmatter, body string, inbox bool, folder string) Met
 // 格式锚点是 gitsync 的 conflictMarkerOurs）。
 func hasConflictMarkers(content string) bool {
 	return strings.HasPrefix(content, "<<<<<<< ") || strings.Contains(content, "\n<<<<<<< ")
+}
+
+func (s *Service) indexRecovered(it storage.Item) error {
+	return s.idx.Upsert(index.Record{ID: it.FM.ID, Title: it.FM.Title, Content: it.Body, Tags: strings.Join(it.FM.Tags, " ")})
+}
+func (s *Service) restore(key string, folder *string) (*Note, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	it, err := s.store.Restore(key, folder, s.indexRecovered)
+	if err != nil {
+		return nil, err
+	}
+	return toNote(it.FM, it.Body, it.Inbox, it.Folder), nil
 }
